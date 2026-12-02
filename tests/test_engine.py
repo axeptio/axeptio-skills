@@ -4,7 +4,7 @@ import pathlib
 import subprocess
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 
 from _paths import EXPECTED, FIXTURES
 
@@ -276,9 +276,12 @@ class CliTest(unittest.TestCase):
     def test_cli_no_sdk_exit_code(self):
         with tempfile.TemporaryDirectory() as d:
             buf = io.StringIO()
-            with redirect_stdout(buf):
+            err = io.StringIO()
+            with redirect_stdout(buf), redirect_stderr(err):
                 code = audit.main([d])
         self.assertEqual(code, 2)
+        self.assertEqual(buf.getvalue(), "")
+        self.assertIn("no Axeptio native SDK", err.getvalue())
 
 
 if __name__ == "__main__":

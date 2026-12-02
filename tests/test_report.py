@@ -118,6 +118,39 @@ class ReportTest(unittest.TestCase):
         r = rows(text)["AUTH-02:a.kt"]
         self.assertEqual((r["fid"], r["status"], r["first"]), ("AUTH-02-1", "OPEN", "2026-11-01"))
 
+    def test_old_nine_column_progress_rows_are_padded(self):
+        old = ("## Progress\n\n| Run date | Commit | BLOCKER | HIGH | MEDIUM | LOW | Fixed | New | Reopened |\n"
+               "| --- | --- | --- | --- | --- | --- | --- | --- | --- |\n| 2026-11-01 | aaa1111 | 1 | 0 | 0 | 0 | 0 | 1 | 0 |\n\n## Info\n")
+        text = report.render(doc(res("AUTH-02")), old, "2026-12-02", "bbb2222", "demo")
+        self.assertIn("| 2026-11-01 | aaa1111 | 1       | 0    | 0      | 0   | 0     | 1   | 0        | 0       |", text)
+
+    def test_manual_tick_survives_evidence_change(self):
+        tick = lambda t: t.replace("- [ ] AUTH-03", "- [x] AUTH-03", 1)
+        t1, t2 = self.run_twice([res("AUTH-03", outcome="manual")], [res("AUTH-03", outcome="manual")], edit=tick)
+        moved = res("AUTH-03", outcome="manual")
+        moved["evidence"] = "see App.js:120"
+        t3 = report.render(doc(moved), t2, "2026-12-03", "c", "demo")
+        self.assertIn("- [x] AUTH-03", t3)
+
+    def test_emitted_severity_change_is_not_a_rule_change(self):
+        first = res("STO-02", sev="HIGH")
+        del first["def"]
+        later = res("STO-02", outcome="pass", sev="MEDIUM")
+        del later["def"]
+        _, t2 = self.run_twice([first], [later])
+        self.assertEqual(rows(t2)["STO-02:a.kt"]["status"], "FIXED")
+
+    def test_cli_rejects_results_without_list(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = pathlib.Path(d) / "r.json"
+            src.write_text(json.dumps({"error": "no Axeptio native SDK found"}))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = report.main(["--results", str(src), "--out", str(pathlib.Path(d) / "o.md"),
+                                    "--date", "2026-12-01", "--commit", "a", "--repo", "demo"])
+            self.assertEqual(code, 2)
+            self.assertIn("results", buf.getvalue())
+
     def test_progress_rows_accumulate(self):
         _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", outcome="pass")])
         self.assertIn("| 2026-12-01 | aaa1111 |", t2)
