@@ -303,6 +303,59 @@ class SnippetTest(unittest.TestCase):
         })
         self.assertEqual(got["IOS-05"], "finding:App/Info.plist")
 
+    def test_bearer_literal_in_a_log_is_masked(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {
+                "app/build.gradle.kts": self.GRADLE,
+                "app/src/App.kt": 'import io.axeptio.sdk.AxeptioSDK\nLog.d("auth", "bearer Zq9xLiveSecret77")\n',
+            })
+            text = json.dumps(audit.scan(d, LATEST))
+        self.assertNotIn("Zq9xLiveSecret77", text)
+
+    def test_show_without_should_display_gate_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": ("import io.axeptio.sdk.AxeptioSDK\nfun f() = repeatOnLifecycle(STARTED) { AxeptioSDK.consentStatusFlow.collect { } }\n"
+                                "fun g(a: Activity) = AxeptioSDK.showConsentFlow(a)\n"),
+        })
+        self.assertEqual(got["AND-03"], "finding:app/src/Main.kt")
+
+    def test_manifest_attribute_order_does_not_matter(self):
+        meta = "".join(f'<meta-data android:value="false" android:name="google_analytics_default_allow_{k}" />\n'
+                       for k in ("analytics_storage", "ad_storage", "ad_user_data", "ad_personalization_signals"))
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + 'dependencies { implementation("com.google.firebase:firebase-analytics:22.1.0") }\n',
+            "app/src/main/AndroidManifest.xml": meta,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\noverride fun onGoogleConsentModeUpdate(c: GoogleConsentV2) {\n    Firebase.analytics.setConsent(m)\n}\n",
+        })
+        self.assertEqual(got["AND-07"], "pass")
+
+    def test_set_consent_must_be_in_the_callback(self):
+        meta = "".join(f'<meta-data android:name="google_analytics_default_allow_{k}" android:value="false" />\n'
+                       for k in ("analytics_storage", "ad_storage", "ad_user_data", "ad_personalization_signals"))
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + 'dependencies { implementation("com.google.firebase:firebase-analytics:22.1.0") }\n',
+            "app/src/main/AndroidManifest.xml": meta,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\noverride fun onGoogleConsentModeUpdate(c: GoogleConsentV2) {}\n",
+            "app/src/Other.kt": "fun x() = Firebase.analytics.setConsent(m)\n",
+        })
+        self.assertEqual(got["AND-07"], "finding:app/src/App.kt")
+
+    def test_ios_helper_in_main_file_not_called_at_launch(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App/MyApp.swift": ("import AxeptioSDK\n@main\nstruct MyApp: App {\n    var body: some Scene { WindowGroup { V() } }\n}\n"
+                                "func startLater() {\n    Task { await Axeptio.shared.initialize(with: c) }\n}\n"),
+        })
+        self.assertEqual(got["IOS-02"], "finding:App/MyApp.swift")
+
+    def test_config_fetch_failed_without_shutdown_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": "import io.axeptio.sdk.AxeptioSDK\nwhen (s) {\n    is ConsentStatus.ConfigFetchFailed -> Unit\n}\n",
+        })
+        self.assertEqual(got["AND-05"], "finding:app/src/Main.kt")
+
     def test_version_compare(self):
         self.assertEqual(audit.parse_version("v1.4.1"), (1, 4, 1))
         self.assertEqual(audit.parse_version("1.4"), (1, 4, 0))
