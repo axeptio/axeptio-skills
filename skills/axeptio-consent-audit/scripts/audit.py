@@ -113,7 +113,7 @@ def definition(cid: str) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()[:8]
 
 
-BEARER_VALUE = re.compile(r"(?i)(bearer[\s:=\"']+)([A-Za-z0-9._\-]{8,})")
+BEARER_VALUE = re.compile(r"(?i)((?:bearer|auth_?token)[\s:=\"']+)([A-Za-z0-9._\-]{8,})")
 
 
 def clean(line: str, secrets=()) -> str:
@@ -281,8 +281,10 @@ IOS_TOOLCHAIN = [
     ("iOS deployment target", r"IPHONEOS_DEPLOYMENT_TARGET\s*=\s*([\d.]+)", lambda v: _below(v, (17, 0, 0))),
     ("iOS deployment target", r"\.iOS\(\.v(\d+)", lambda v: int(v) < 17),
     ("Swift tools", r"swift-tools-version:\s*([\d.]+)", lambda v: _below(v, (5, 9, 0))),
+    # Xcode 16 ships Swift 6, so a project last upgraded in Xcode 16+ meets the Swift 5.9 floor too.
+    ("Xcode", r"LastUpgradeCheck\s*=\s*(\d+)", lambda v: int(v) < 1600),
 ]
-REQUIRED_TOOLCHAIN = {"android": {"minSdk", "compileSdk", "JDK", "Kotlin"}, "ios": {"iOS deployment target"}}
+REQUIRED_TOOLCHAIN = {"android": {"minSdk", "compileSdk", "JDK", "Kotlin"}, "ios": {"iOS deployment target", "Xcode"}}
 
 
 def c_ver03(c: Ctx):
@@ -340,7 +342,7 @@ def c_auth04(c: Ctx):
     hits = []
     for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
         window = c.repo.files[rel][max(0, n - 4):n]
-        if "/debug/" not in rel and not any("BuildConfig.DEBUG" in w for w in window):
+        if "/debug/" not in rel and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
             hits.append((rel, n, line))
     for rel, n, line in c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"}):
         if not _ios_debug_guarded(c.repo.files[rel], n - 1):
@@ -424,9 +426,9 @@ def c_and03(c: Ctx):
     shows = c.repo.grep(r"showConsentFlow\(", SOURCE)
     if not shows:
         c.absent("AND-03", "showConsentFlow", r"AxeptioSDK\.initialize")
-    elif not any(all(c.repo.has(rx, files={h[0]}) for rx in (r"consentStatusFlow", r"repeatOnLifecycle",
-                                                             r"shouldDisplayConsents"))
-                 for h in shows):
+    elif not any(c.repo.has(r"consentStatusFlow", files={rel}) and c.repo.has(r"repeatOnLifecycle", files={rel})
+                 and _near(c, rel, n, r"shouldDisplayConsents", before=5, after=0)
+                 for rel, n, _ in shows):
         c.emit("AND-03", "finding", shows[:1])
     else:
         c.emit("AND-03", "pass")
@@ -439,26 +441,53 @@ def c_service(cid, rx):
     return run
 
 
+KT_FUN = r"\bfun\s+(\w+)"
+SWIFT_FUNC = r"\bfunc\s+(\w+)"
+
+
+def _near(c: Ctx, rel, n, rx, before, after) -> bool:
+    return any(re.search(rx, l) for l in c.repo.files[rel][max(0, n - 1 - before):n + after])
+
+
+def _init_helpers(c: Ctx, init_rx, fn_rx) -> set:
+    """Names of the functions that call initialize, so a retry through a helper counts."""
+    names = set()
+    for rel, n, _ in c.repo.grep(init_rx, SOURCE):
+        found = [m.group(1) for l in c.repo.files[rel][:n] for m in [re.search(fn_rx, l)] if m]
+        if found:
+            names.add(found[-1])
+    return names
+
+
+def _retries(c: Ctx, hit, init_rx, fn_rx, need_shutdown) -> bool:
+    rel, n, _ = hit
+    window = c.repo.files[rel][n - 1:n + 6]
+    calls = [init_rx] + [rf"(?<!fun )(?<!func )\b{h}\(" for h in _init_helpers(c, init_rx, fn_rx)]
+    if need_shutdown and not any("shutdown(" in l for l in window):
+        return False
+    return any(re.search(rx, l) for l in window for rx in calls)
+
+
 def c_and05(c: Ctx):
     hits = c.repo.grep(r"ConfigFetchFailed", SOURCE)
     if not hits:
         c.absent("AND-05", "ConfigFetchFailed handling", r"consentStatusFlow", r"AxeptioSDK\.initialize")
         return
-    # The handler must shut the SDK down before re-initialising; re-init may go through a helper.
-    handled = [h for h in hits if any("shutdown(" in l for l in c.repo.files[h[0]][h[1] - 1:h[1] + 5])]
-    if handled:
+    # The handler must shut the SDK down, then re-initialise, directly or through a helper.
+    if any(_retries(c, h, r"AxeptioSDK\.initialize\(", KT_FUN, True) for h in hits):
         c.emit("AND-05", "pass")
     else:
-        c.emit("AND-05", "finding", hits[:1], evidence="ConfigFetchFailed handled without shutdown()")
+        c.emit("AND-05", "finding", hits[:1], evidence="ConfigFetchFailed without shutdown() and initialize()")
 
 
-def c_present_or_absent(cid, needed, what, *anchors):
-    def run(c: Ctx):
-        if c.repo.has(needed, SOURCE):
-            c.emit(cid, "pass")
-        else:
-            c.absent(cid, what, *anchors)
-    return run
+def c_ios06(c: Ctx):
+    hits = c.repo.grep(r"\.configFetchFailed", {".swift"})
+    if not hits:
+        c.absent("IOS-06", ".configFetchFailed handling", r"Axeptio\.shared\.initialize")
+    elif any(_retries(c, h, r"Axeptio\.shared\.initialize\(", SWIFT_FUNC, False) for h in hits):
+        c.emit("IOS-06", "pass")
+    else:
+        c.emit("IOS-06", "finding", hits[:1], evidence=".configFetchFailed without initialize() retry")
 
 
 def c_clear(cid):
@@ -584,8 +613,8 @@ def c_ios03(c: Ctx):
     if not shows:
         c.absent("IOS-03", "makeConsentFlow / presentConsentFlow", r"Axeptio\.shared\.initialize")
         return
-    bad = [h for h in shows if not c.repo.has(r"shouldDisplayConsents|consentStatus", files={h[0]})]
-    c.emit("IOS-03", "finding" if bad else "pass", bad)
+    gated = [h for h in shows if _near(c, h[0], h[1], r"shouldDisplayConsents|\.ready\(", before=15, after=15)]
+    c.emit("IOS-03", "pass" if gated else "finding", [] if gated else shows[:1])
 
 
 def c_ios05(c: Ctx):
@@ -640,8 +669,7 @@ CHECKS = {
     "AND-09": c_webshare("AND-09", r"getAxeptioToken"), "AND-10": c_and10, "AND-11": c_and11, "AND-12": c_and12,
     "IOS-01": c_token("IOS-01", "ios"), "IOS-02": c_ios02, "IOS-03": c_ios03,
     "IOS-04": c_service("IOS-04", r"cookiesConfiguration:"), "IOS-05": c_ios05,
-    "IOS-06": c_present_or_absent("IOS-06", r"\.configFetchFailed", ".configFetchFailed handling",
-                                  r"Axeptio\.shared\.initialize"),
+    "IOS-06": c_ios06,
     "IOS-07": c_clear("IOS-07"), "IOS-08": c_gcm("IOS-08", "ios"), "IOS-09": c_tcf("IOS-09"),
     "IOS-10": c_webshare("IOS-10", r"\baxeptioToken\b"), "IOS-11": c_manual("IOS-11"),
     "WV-01": None, "WV-02": None, "WV-03": None, "WV-04": None, "WV-05": None, "WV-06": None,

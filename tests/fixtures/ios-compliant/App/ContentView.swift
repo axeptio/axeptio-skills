@@ -17,7 +17,7 @@ struct ContentView: View {
                     case .notInitialized:
                         break
                     case .configFetchFailed:
-                        break
+                        await MyApp.startAxeptio(MyApp.config)
                     }
                 }
             }

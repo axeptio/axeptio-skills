@@ -4,6 +4,8 @@ import SwiftUI
 
 @main
 struct MyApp: App {
+    static var config: LocalConfigurationModel!
+
     init() {
         let token = Bundle.main.object(forInfoDictionaryKey: "AXEPTIO_TOKEN") as? String ?? ""
         #if DEBUG
@@ -27,10 +29,13 @@ struct MyApp: App {
             Analytics.setConsent(settings)
         }
         Axeptio.shared.setEventListener(listener)
-        Task {
-            await Axeptio.shared.initialize(with: config, permissions: [], onConsentsUpdated: nil) { error in
-                print("Axeptio error:", error.localizedDescription)
-            }
+        MyApp.config = config
+        Task { await MyApp.startAxeptio(config) }
+    }
+
+    static func startAxeptio(_ config: LocalConfigurationModel) async {
+        await Axeptio.shared.initialize(with: config, permissions: [], onConsentsUpdated: nil) { error in
+            print("Axeptio error:", error.localizedDescription)
         }
     }
 
