@@ -1,6 +1,7 @@
 import io
 import json
 import pathlib
+import subprocess
 import tempfile
 import unittest
 from contextlib import redirect_stdout
@@ -153,6 +154,72 @@ class SnippetTest(unittest.TestCase):
         })
         self.assertEqual(got["VER-02"], "finding:Package.resolved")
         self.assertEqual(got["VER-01"], "manual")
+
+    GRADLE = 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n'
+
+    def test_ignored_local_secret_is_not_a_finding(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            write(d, {
+                ".gitignore": "local.properties\n",
+                "local.properties": "axeptioToken=Abc123Def456Ghi789\n",
+                "app/build.gradle.kts": self.GRADLE,
+                "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n",
+            })
+            got = outcomes(audit.scan(d, LATEST))
+        self.assertEqual(got["AND-01"], "pass")
+
+    def test_committed_local_properties_is_a_finding(self):
+        got = self.scan({
+            "local.properties": "axeptioToken=Abc123Def456Ghi789\n",
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n",
+        })
+        self.assertEqual(got["AND-01"], "finding:local.properties")
+
+    def test_same_line_debug_guard(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nenvironment = if (BuildConfig.DEBUG) AxeptioEnvironment.Staging else AxeptioEnvironment.Production\n",
+        })
+        self.assertEqual(got["AUTH-04"], "pass")
+
+    def test_key_name_constant_is_not_a_token(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": 'import io.axeptio.sdk.AxeptioSDK\nconst val TOKEN_KEY = "axeptio_token_param"\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n',
+        })
+        self.assertEqual(got["AND-01"], "pass")
+
+    def test_build_config_field_literal_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + 'android { defaultConfig { buildConfigField("String", "AXEPTIO_TOKEN", "\\"Abc123Def456Ghi789\\"") } }\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n",
+        })
+        self.assertEqual(got["AND-01"], "finding:app/build.gradle.kts")
+
+    def test_strings_xml_token_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/main/res/values/strings.xml": '<resources>\n<string name="axeptio_token">Abc123Def456Ghi789</string>\n</resources>\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = getString(R.string.axeptio_token)\n}\n",
+        })
+        self.assertEqual(got["AND-01"], "finding:app/src/main/res/values/strings.xml")
+
+    def test_no_token_argument_found_is_manual(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app, config)\n",
+        })
+        self.assertEqual(got["AND-01"], "manual")
+
+    def test_ios_initialize_in_helper_called_from_main(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App/MyApp.swift": "import SwiftUI\n@main\nstruct MyApp: App {\n    init() { ConsentSetup.start() }\n}\n",
+            "App/ConsentSetup.swift": "import AxeptioSDK\nenum ConsentSetup {\n    static func start() {\n        Task { await Axeptio.shared.initialize(with: config) }\n    }\n}\n",
+        })
+        self.assertEqual(got["IOS-02"], "pass")
 
     def test_version_compare(self):
         self.assertEqual(audit.parse_version("v1.4.1"), (1, 4, 1))

@@ -94,6 +94,30 @@ class ReportTest(unittest.TestCase):
         _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02"), res("AUTH-02", file="z.kt")])
         self.assertEqual(rows(t2)["AUTH-02:z.kt"]["fid"], "AUTH-02-2")
 
+    def test_check_degraded_to_manual_keeps_the_row(self):
+        _, t2 = self.run_twice([res("VER-01")], [res("VER-01", outcome="manual")])
+        r = rows(t2)["VER-01:a.kt"]
+        self.assertEqual((r["status"], r["last"]), ("NEW", "2026-12-01"))
+
+    def test_result_without_def_hashes_its_wording(self):
+        first = res("BRD-03")
+        del first["def"]
+        changed = res("BRD-03", outcome="pass")
+        del changed["def"]
+        changed["expected"] = "new rule"
+        _, t2 = self.run_twice([first], [changed])
+        self.assertEqual(rows(t2)["BRD-03:a.kt"]["status"], "RETIRED")
+        same = res("BRD-03", outcome="pass")
+        del same["def"]
+        _, t3 = self.run_twice([first], [same])
+        self.assertEqual(rows(t3)["BRD-03:a.kt"]["status"], "FIXED")
+
+    def test_rows_without_def_still_parse(self):
+        old = ("| AUTH-02-1 <!-- fp: AUTH-02:a.kt --> | c | HIGH | OPEN | a.kt:3 | `x` | e | g | 2026-11-01 | 2026-11-01 |\n")
+        text = report.render(doc(res("AUTH-02")), old, "2026-12-02", "b", "demo")
+        r = rows(text)["AUTH-02:a.kt"]
+        self.assertEqual((r["fid"], r["status"], r["first"]), ("AUTH-02-1", "OPEN", "2026-11-01"))
+
     def test_progress_rows_accumulate(self):
         _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", outcome="pass")])
         self.assertIn("| 2026-12-01 | aaa1111 |", t2)
