@@ -1,8 +1,60 @@
 # Axeptio skills
 
-Agent Skills published by Axeptio for developers who integrate Axeptio consent into their apps.
+Agent Skills published by Axeptio for developers who integrate Axeptio consent into their apps. They follow the open [Agent Skills](https://agentskills.io) format, so they work in Claude Code and in any agent that loads `SKILL.md` folders.
 
-Skills are added in follow-up changes.
+| Skill                                                            | Use it to                                                                                                                                                                            |
+| ---------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| [`axeptio-consent-integrate`](skills/axeptio-consent-integrate/) | Add Axeptio consent to an app, step by step: native iOS/Android SDK, or the headless API from native, React Native, Flutter, Unity; Brands or IAB TCF; WebView sharing               |
+| [`axeptio-consent-audit`](skills/axeptio-consent-audit/)         | Audit an existing integration and write a tracked report (`axeptio-consent-audit.md`) with stable finding IDs, severities, `file:line` and guide links; re-run to see what was fixed |
+
+Both skills point to the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/master/docs) for every step and check. They do not copy it.
+
+## Versions
+
+The skills target mobile API **0.28.0** (0.27.0 is accepted while production runs it) and native SDK **1.4.1**. The `/mobile/*` API is unversioned and changes in place, so check `GET https://headless-api.axeptio.tech/mobile/changelog` before you rely on a detail. The audit resolves the latest SDK and API versions live, and warns when the skill is behind them.
+
+## Install
+
+### Claude Code plugin
+
+```text
+/plugin marketplace add axeptio/axeptio-skills
+/plugin install axeptio-consent@axeptio-skills
+```
+
+### Copy the skills
+
+```bash
+git clone https://github.com/axeptio/axeptio-skills.git
+cp -R axeptio-skills/skills/* ~/.claude/skills/        # Claude Code, all projects
+# or: cp -R axeptio-skills/skills/* <your-app>/.claude/skills/   # one project
+```
+
+For other agents, copy the `skills/<name>/` folders to the location your agent loads skills from.
+
+## Use
+
+Ask in plain words, or call a skill by name:
+
+```text
+Integrate Axeptio consent in this app with the headless API.
+/axeptio-consent-integrate
+
+Audit our Axeptio integration.
+/axeptio-consent-audit
+```
+
+When installed as a plugin, the commands are namespaced: `/axeptio-consent:axeptio-consent-audit`.
+
+The audit is read-only: the only file it writes is `axeptio-consent-audit.md`. Commit that file and re-run the audit after each fix. Findings move from `NEW` / `OPEN` to `FIXED`, and the progress table gains a row per run.
+
+## Secrets
+
+Never paste a bearer token into the chat or the code. Both skills use placeholders such as `<PROJECT_ID>`, `<CONFIG_ID>` and `<BEARER_TOKEN>`, and expect secrets to come from uncommitted configuration, secure storage or your backend.
+
+## Contributing
+
+Report a gap in the guide itself on [headless-cmp-client](https://github.com/axeptio/headless-cmp-client/issues). Keep `SKILL.md` short: checks and steps live in `references/`, and every row links to a guide section.
 
 ## License
 
