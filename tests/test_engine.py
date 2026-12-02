@@ -356,6 +356,88 @@ class SnippetTest(unittest.TestCase):
         })
         self.assertEqual(got["AND-05"], "finding:app/src/Main.kt")
 
+    def test_auth_token_value_in_a_log_is_masked(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {
+                "app/build.gradle.kts": self.GRADLE,
+                "app/src/App.kt": 'import io.axeptio.sdk.AxeptioSDK\nLog.d("authToken", "authToken=Abc123Def456")\n',
+            })
+            text = json.dumps(audit.scan(d, LATEST))
+        self.assertNotIn("Abc123Def456", text)
+
+    def test_negated_debug_guard_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": ("import io.axeptio.sdk.AxeptioSDK\nif (!BuildConfig.DEBUG) {\n"
+                               "    environment = AxeptioEnvironment.Staging\n}\n"),
+        })
+        self.assertEqual(got["AUTH-04"], "finding:app/src/App.kt")
+
+    IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}'
+
+    def test_ios_toolchain_without_xcode_version_stays_manual(self):
+        got = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 17.0;\n",
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-03"], "manual")
+
+    def test_ios_toolchain_reads_xcode_version(self):
+        ok = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 17.0;\nLastUpgradeCheck = 1600;\n",
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        old = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 17.0;\nLastUpgradeCheck = 1520;\n",
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(ok["VER-03"], "pass")
+        self.assertEqual(old["VER-03"], "finding:App.xcodeproj/project.pbxproj")
+
+    def test_show_not_on_the_gated_path_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": ("import io.axeptio.sdk.AxeptioSDK\nfun start(a: Activity) {\n    AxeptioSDK.showConsentFlow(a)\n}\n"
+                                + "\n" * 12 +
+                                "fun watch() = repeatOnLifecycle(STARTED) {\n    AxeptioSDK.consentStatusFlow.collect { s ->\n"
+                                "        log(s is ConsentStatus.Ready && s.shouldDisplayConsents)\n    }\n}\n"),
+        })
+        self.assertEqual(got["AND-03"], "finding:app/src/Main.kt")
+
+    def test_ios_presentation_not_near_the_gate_is_a_finding(self):
+        got = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App/V.swift": ("import AxeptioSDK\nfunc start(vc: UIViewController) {\n    Axeptio.shared.presentConsentFlow(from: vc, for: .all)\n}\n"
+                            + "\n" * 20 + "var status = Axeptio.shared.consentStatus\n"),
+        })
+        self.assertEqual(got["IOS-03"], "finding:App/V.swift")
+
+    def test_config_fetch_failed_shutdown_without_reinit_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": ("import io.axeptio.sdk.AxeptioSDK\nwhen (s) {\n    is ConsentStatus.ConfigFetchFailed -> {\n"
+                                "        AxeptioSDK.shutdown()\n    }\n}\n"),
+        })
+        self.assertEqual(got["AND-05"], "finding:app/src/Main.kt")
+
+    def test_ios_config_fetch_failed_without_retry_is_a_finding(self):
+        got = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App/V.swift": "import AxeptioSDK\nswitch status {\ncase .configFetchFailed:\n    break\ndefault: break\n}\n",
+        })
+        self.assertEqual(got["IOS-06"], "finding:App/V.swift")
+
+    def test_ios_config_fetch_failed_retry_through_helper_passes(self):
+        got = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App/Start.swift": "import AxeptioSDK\nfunc startAxeptio() async {\n    await Axeptio.shared.initialize(with: c)\n}\n",
+            "App/V.swift": "import AxeptioSDK\nswitch status {\ncase .configFetchFailed:\n    await startAxeptio()\ndefault: break\n}\n",
+        })
+        self.assertEqual(got["IOS-06"], "pass")
+
     def test_version_compare(self):
         self.assertEqual(audit.parse_version("v1.4.1"), (1, 4, 1))
         self.assertEqual(audit.parse_version("1.4"), (1, 4, 0))
