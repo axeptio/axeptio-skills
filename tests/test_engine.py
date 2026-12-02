@@ -244,6 +244,16 @@ class SnippetTest(unittest.TestCase):
         })
         self.assertEqual(got["AND-12"], "pass")
 
+    def test_bearer_in_query_string_is_auth02(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {
+                "app/build.gradle.kts": self.GRADLE,
+                "app/src/App.kt": 'import io.axeptio.sdk.AxeptioSDK\nval u = "$base/page?key=$authToken"\n',
+            })
+            res = audit.scan(d, LATEST)
+        hit = [r for r in res["results"] if r["id"] == "AUTH-02"][0]
+        self.assertEqual((hit["outcome"], hit["lines"]), ("finding", [2]))
+
     def test_version_compare(self):
         self.assertEqual(audit.parse_version("v1.4.1"), (1, 4, 1))
         self.assertEqual(audit.parse_version("1.4"), (1, 4, 0))

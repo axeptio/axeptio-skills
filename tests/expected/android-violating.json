@@ -16,7 +16,7 @@
  "AND-06": "finding:app/src/main/java/com/example/bad/MainActivity.kt",
  "AND-07": "finding:app/src/main/java/com/example/bad/MainActivity.kt",
  "AND-08": "na:flow-brands",
- "AND-09": "finding:app/src/main/java/com/example/bad/MainActivity.kt",
+ "AND-09": "na:covered-by-WV-01",
  "AND-10": "manual",
  "AND-11": "na:no-permissions",
  "AND-12": "finding:app/src/main/java/com/example/bad/MainActivity.kt",
