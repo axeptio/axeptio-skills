@@ -113,12 +113,16 @@ def definition(cid: str) -> str:
     return hashlib.sha1(raw.encode()).hexdigest()[:8]
 
 
+BEARER_VALUE = re.compile(r"(?i)(bearer[\s:=\"']+)([A-Za-z0-9._\-]{8,})")
+
+
 def clean(line: str, secrets=()) -> str:
     out = line.strip()
     for s in secrets:
         out = out.replace(s, mask(s))
     for value in literal_tokens(out):
         out = out.replace(value, mask(value))
+    out = BEARER_VALUE.sub(lambda m: m.group(1) + mask(m.group(2)), out)
     return out[:120]
 
 
@@ -420,7 +424,8 @@ def c_and03(c: Ctx):
     shows = c.repo.grep(r"showConsentFlow\(", SOURCE)
     if not shows:
         c.absent("AND-03", "showConsentFlow", r"AxeptioSDK\.initialize")
-    elif not any(c.repo.has(r"consentStatusFlow", files={h[0]}) and c.repo.has(r"repeatOnLifecycle", files={h[0]})
+    elif not any(all(c.repo.has(rx, files={h[0]}) for rx in (r"consentStatusFlow", r"repeatOnLifecycle",
+                                                             r"shouldDisplayConsents"))
                  for h in shows):
         c.emit("AND-03", "finding", shows[:1])
     else:
@@ -432,6 +437,19 @@ def c_service(cid, rx):
         hits = c.repo.grep(rx, SOURCE)
         c.emit(cid, "manual", evidence=clean(hits[0][2]) if hits else "(default) Brands")
     return run
+
+
+def c_and05(c: Ctx):
+    hits = c.repo.grep(r"ConfigFetchFailed", SOURCE)
+    if not hits:
+        c.absent("AND-05", "ConfigFetchFailed handling", r"consentStatusFlow", r"AxeptioSDK\.initialize")
+        return
+    # The handler must shut the SDK down before re-initialising; re-init may go through a helper.
+    handled = [h for h in hits if any("shutdown(" in l for l in c.repo.files[h[0]][h[1] - 1:h[1] + 5])]
+    if handled:
+        c.emit("AND-05", "pass")
+    else:
+        c.emit("AND-05", "finding", hits[:1], evidence="ConfigFetchFailed handled without shutdown()")
 
 
 def c_present_or_absent(cid, needed, what, *anchors):
@@ -468,10 +486,15 @@ def c_gcm(cid, plat):
         if not c.repo.has(sdk):
             c.emit(cid, "na", reason="no-google-sdk")
             return
-        forwards = c.repo.has(r"setConsent\(", SOURCE) and c.repo.has(r"onGoogleConsentModeUpdate", SOURCE)
+        # setConsent must sit in the callback: within the 15 lines that follow it.
+        forwards = any(any("setConsent(" in l for l in c.repo.files[rel][n - 1:n + 15])
+                       for rel, n, _ in c.repo.grep(r"onGoogleConsentModeUpdate", SOURCE))
         if plat == "android":
-            defaults = all(c.repo.has(rf"google_analytics_default_allow_{k}\"\s+android:value=\"false\"", {".xml"})
-                           for k in GCM_KEYS)
+            tags = [t for rel in c.repo.files if rel.endswith(".xml")
+                    for t in re.findall(r"<meta-data\b[^>]*>", c.repo.text(rel), re.S)]
+            denied = {m.group(1) for t in tags if re.search(r"android:value\s*=\s*[\"']false[\"']", t)
+                      for m in [re.search(r"android:name\s*=\s*[\"']google_analytics_default_allow_(\w+)[\"']", t)] if m}
+            defaults = set(GCM_KEYS) <= denied
             anchor = (r"onGoogleConsentModeUpdate", r"AxeptioSDK\.initialize")
         else:
             plist = "\n".join(c.repo.text(r) for r in c.repo.files if r.endswith(".plist"))
@@ -543,14 +566,17 @@ def c_ios02(c: Ctx):
         c.emit("IOS-02", "finding", inits)
 
 
+LAUNCH_FUNCS = {"application", "didFinishLaunchingWithOptions", "onCreate"}
+
+
 def _called_from(c: Ctx, hit, entry_rx, fn_rx) -> bool:
     """The call is in an entry-point file, or one hop away: its enclosing function is called from one."""
     rel, n, _ = hit
     entries = {h[0] for h in c.repo.grep(entry_rx, SOURCE)}
-    if rel in entries:
-        return True
     names = [m.group(1) for l in c.repo.files[rel][:n] for m in [re.search(fn_rx, l)] if m]
-    return bool(names) and any(c.repo.has(rf"\b{names[-1]}\(", files={e}) for e in entries)
+    if rel in entries and (not names or names[-1] in LAUNCH_FUNCS):
+        return True  # inside init() or a launch callback of the entry point
+    return bool(names) and any(c.repo.has(rf"(?<!func )\b{names[-1]}\(", files={e}) for e in entries)
 
 
 def c_ios03(c: Ctx):
@@ -609,8 +635,7 @@ CHECKS = {
     **{f"A11Y-0{i}": c_manual(f"A11Y-0{i}") for i in range(1, 7)},
     "AND-01": c_token("AND-01", "android"), "AND-02": c_and02, "AND-03": c_and03,
     "AND-04": c_service("AND-04", r"targetService\s*=|configId\s*="),
-    "AND-05": c_present_or_absent("AND-05", r"ConfigFetchFailed", "ConfigFetchFailed handling",
-                                  r"consentStatusFlow", r"AxeptioSDK\.initialize"),
+    "AND-05": c_and05,
     "AND-06": c_clear("AND-06"), "AND-07": c_gcm("AND-07", "android"), "AND-08": c_tcf("AND-08"),
     "AND-09": c_webshare("AND-09", r"getAxeptioToken"), "AND-10": c_and10, "AND-11": c_and11, "AND-12": c_and12,
     "IOS-01": c_token("IOS-01", "ios"), "IOS-02": c_ios02, "IOS-03": c_ios03,
