@@ -1,0 +1,14 @@
+{
+  "name": "axeptio-skills",
+  "description": "Public Agent Skills from Axeptio",
+  "owner": {
+    "name": "Axeptio"
+  },
+  "plugins": [
+    {
+      "name": "axeptio-consent",
+      "description": "Integrate and audit Axeptio consent (native SDKs and headless API) in mobile and other apps",
+      "source": "./"
+    }
+  ]
+}
