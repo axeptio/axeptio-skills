@@ -254,6 +254,55 @@ class SnippetTest(unittest.TestCase):
         hit = [r for r in res["results"] if r["id"] == "AUTH-02"][0]
         self.assertEqual((hit["outcome"], hit["lines"]), ("finding", [2]))
 
+    def test_partial_android_toolchain_is_manual(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + "android { compileSdk = 36 }\n",
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-03"], "manual")
+
+    def test_initialize_outside_on_create_in_application_file(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/main/AndroidManifest.xml": '<application android:name=".App" />\n',
+            "app/src/App.kt": ("import io.axeptio.sdk.AxeptioSDK\nclass App : Application() {\n    override fun onCreate() { super.onCreate() }\n}\n"
+                               "fun later(app: Application) {\n    AxeptioSDK.initialize(app) { token = BuildConfig.T }\n}\n"),
+        })
+        self.assertEqual(got["AND-02"], "finding:app/src/App.kt")
+
+    def test_consent_gate_in_another_file_does_not_pass(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": "import io.axeptio.sdk.AxeptioSDK\nfun open(a: Activity) = AxeptioSDK.showConsentFlow(a)\n",
+            "app/src/Other.kt": "fun watch() = repeatOnLifecycle(STARTED) { AxeptioSDK.consentStatusFlow.collect { } }\n",
+        })
+        self.assertEqual(got["AND-03"], "finding:app/src/Main.kt")
+
+    def test_gcm_needs_all_four_denied_defaults(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + 'dependencies { implementation("com.google.firebase:firebase-analytics:22.1.0") }\n',
+            "app/src/main/AndroidManifest.xml": '<meta-data android:name="google_analytics_default_allow_analytics_storage" android:value="false" />\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nfun onGoogleConsentModeUpdate(c: Any) { Firebase.analytics.setConsent(m) }\n",
+        })
+        self.assertEqual(got["AND-07"], "finding:app/src/App.kt")
+
+    def test_att_key_only_in_project_metadata_does_not_pass(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App.xcodeproj/project.pbxproj": "/* NSUserTrackingUsageDescription mentioned in a comment */\n",
+            "App/Info.plist": "<plist><dict>\n</dict></plist>\n",
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(got["IOS-05"], "finding:App/Info.plist")
+
+    def test_multiline_initialize_permissions_need_usage_keys(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App/Info.plist": "<plist><dict>\n<key>NSUserTrackingUsageDescription</key><string>x</string>\n</dict></plist>\n",
+            "App/A.swift": "import AxeptioSDK\nawait Axeptio.shared.initialize(\n    with: config,\n    permissions: [.camera],\n    onConsentsUpdated: nil\n)\n",
+        })
+        self.assertEqual(got["IOS-05"], "finding:App/Info.plist")
+
     def test_version_compare(self):
         self.assertEqual(audit.parse_version("v1.4.1"), (1, 4, 1))
         self.assertEqual(audit.parse_version("1.4"), (1, 4, 0))
