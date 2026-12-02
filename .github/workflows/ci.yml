@@ -44,5 +44,5 @@ jobs:
           repository: axeptio/headless-cmp-client
           ref: 330e460bbe9e8b408ae1dbc0789f9c020a860396
           path: .guide
-      - name: Guide links resolve
-        run: python .github/scripts/check_links.py .guide
+      - name: Guide links resolve and guide sections match the rules snapshot
+        run: python .github/scripts/check_links.py .guide --sections tests/guide-sections.json

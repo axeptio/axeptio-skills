@@ -3,7 +3,9 @@
 
 A link https://github.com/axeptio/headless-cmp-client/blob/master/docs/<path>#<anchor>
 must name an existing file and, when it has an anchor, a heading of that file.
-Usage: check_links.py <guide-checkout>
+With --sections, also asserts that the native guides' sections are exactly the
+snapshot the rules test maps to checks, so a new guide section fails CI.
+Usage: check_links.py <guide-checkout> [--sections tests/guide-sections.json]
 """
 import json
 import pathlib
@@ -32,8 +34,34 @@ def anchors(path: pathlib.Path) -> set:
     return out
 
 
+def sections(guide: pathlib.Path) -> list:
+    out = []
+    for name in ("native-android", "native-ios"):
+        heads = [h for h in anchors_in_order(guide / "docs" / "guides" / f"{name}.md")]
+        out += [f"{name}#{h}" for h in heads]
+    return out
+
+
+def anchors_in_order(path: pathlib.Path) -> list:
+    out, fence = [], False
+    for line in path.read_text().splitlines():
+        if line.startswith("```"):
+            fence = not fence
+        m = re.match(r"^##+ (.+)", line)
+        if m and not fence:
+            out.append(slug(m.group(1)))
+    return out
+
+
 def main(argv):
     guide = pathlib.Path(argv[0])
+    if "--sections" in argv:
+        snapshot = json.loads(pathlib.Path(argv[argv.index("--sections") + 1]).read_text())["sections"]
+        live = sections(guide)
+        if live != snapshot:
+            print("guide sections changed; update tests/guide-sections.json and tests/rules.json:")
+            print(" added:", [s for s in live if s not in snapshot], "removed:", [s for s in snapshot if s not in live])
+            return 1
     files = sorted(ROOT.glob("skills/**/*.md")) + sorted(ROOT.glob("skills/**/*.json")) + [ROOT / "README.md"]
     broken, total, cache = [], 0, {}
     for f in files:
