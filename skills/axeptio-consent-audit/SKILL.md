@@ -63,7 +63,7 @@ python3 "$S/audit.py" <repo> --latest-android "$A" --latest-ios "$I" > "$R"
 
 ## 4. Headless apps: apply the catalogue
 
-For a headless integration (native UI, React Native, Flutter, Unity, other), apply `references/versions.md` (VER-04, VER-05), `references/core.md` and the overlay. These tracks are not scripted yet. Record each outcome as a JSON result with the same fields the script emits (`id`, `outcome`, `file`, `lines`, `evidence`, `reason`, `severity`, `check`, `expected`, `guide`, `category`, `def`), with `def` set to `prose-1`, and append them to the results file.
+For a headless integration (native UI, React Native, Flutter, Unity, other), apply `references/versions.md` (VER-04, VER-05), `references/core.md` and the overlay. These tracks are not scripted yet. Record each outcome as a JSON result with the same fields the script emits (`id`, `outcome`, `file`, `lines`, `evidence`, `reason`, `severity`, `check`, `expected`, `guide`, `category`), without `def` (`report.py` hashes the rule's wording), and append them to the `results` list of the results file. With no native SDK, write `{"meta": {}, "results": [...]}` yourself and put the detection, tracks and API versions in `notes.json` `header` lines.
 
 Keep only the rows whose `Applies` and `Flow` columns match. For each check, read the code named in `Look for` and follow the call sites:
 

@@ -13,6 +13,7 @@ notes.json (optional): {"header": [...], "guide_gaps": [...],
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import pathlib
 import re
@@ -33,7 +34,7 @@ PREFIX = {"VER": "Versions", "AUTH": "Authentication", "HDR": "Headers", "FLOW":
           "OTH": "Platform: headless other", "WV": "WebView"}
 COLUMNS = ["Finding ID", "Check", "Sev", "Status", "Location", "Evidence", "Expected", "Guide", "First seen", "Last seen"]
 PROGRESS = ["Run date", "Commit", "BLOCKER", "HIGH", "MEDIUM", "LOW", "Fixed", "New", "Reopened", "Retired"]
-ROW_RX = re.compile(r"^\|\s*(?P<fid>[A-Z0-9]+-\d{2}-\d+)\s*<!-- fp: (?P<fp>\S+) def:(?P<def>\S+) -->\s*\|")
+ROW_RX = re.compile(r"^\|\s*(?P<fid>[A-Z0-9]+-\d{2}-\d+)\s*<!-- fp: (?P<fp>\S+?)(?: def:(?P<def>\S+))? -->\s*\|")
 
 
 def sev_of(text: str) -> str:
@@ -63,7 +64,7 @@ def parse_rows(text: str | None) -> list[dict]:
         if not m:
             continue
         cells = split_cells(line)
-        rows.append({"fid": m["fid"], "fp": m["fp"], "def": m["def"], "check": cells[1], "sev": cells[2],
+        rows.append({"fid": m["fid"], "fp": m["fp"], "def": None if m["def"] in (None, "-") else m["def"], "check": cells[1], "sev": cells[2],
                      "status": cells[3], "location": cells[4], "evidence": cells[5], "expected": cells[6],
                      "guide": cells[7], "first": cells[8], "last": cells[9]})
     return rows
@@ -89,7 +90,19 @@ def evidence(r: dict) -> str:
     return esc(ev) if ev.startswith("(absent)") or not ev else f"`{esc(ev)}`"
 
 
+def with_definitions(results: list[dict]) -> list[dict]:
+    """Results applied from the prose catalogue carry no hash: derive one from the rule's wording."""
+    out = []
+    for r in results:
+        if not r.get("def") or r["def"].startswith("prose"):
+            raw = json.dumps([r["id"], r.get("severity"), r.get("check"), r.get("expected")])
+            r = {**r, "def": "p" + hashlib.sha1(raw.encode()).hexdigest()[:7]}
+        out.append(r)
+    return out
+
+
 def merge(results: list[dict], previous: str | None, run_date: str):
+    results = with_definitions(results)
     found = {f"{r['id']}:{r['file']}": r for r in results if r["outcome"] == "finding"}
     defs, outcomes = {}, {}
     for r in results:
@@ -114,17 +127,17 @@ def merge(results: list[dict], previous: str | None, run_date: str):
             row.update(status=new, check=esc(r["check"]), sev=sev_of(r["severity"]), location=esc(location(r)),
                        evidence=evidence(r), expected=esc(r["expected"]), guide=esc(r["guide"]), last=run_date,
                        **{"def": r["def"]})
-        elif status in ("FIXED", "RETIRED"):
-            pass
-        elif status.startswith("ACCEPTED"):
-            row["status"] = "FIXED"
-            changes["fixed"].append(old["fid"])
-        else:
+        elif status not in ("FIXED", "RETIRED"):
             cid_now = old["fp"].split(":", 1)[0]
-            retired = (cid_now not in defs or defs[cid_now] != old["def"]
-                       or outcomes[cid_now] <= {"na"})
-            row["status"] = "RETIRED" if retired else "FIXED"
-            changes["retired" if retired else "fixed"].append(old["fid"])
+            ran = outcomes.get(cid_now, set())
+            if (cid_now not in defs or (old["def"] and defs[cid_now] != old["def"]) or ran <= {"na"}) \
+                    and not status.startswith("ACCEPTED"):
+                row["status"] = "RETIRED"
+                changes["retired"].append(old["fid"])
+            elif ran & {"pass", "finding"}:
+                row["status"] = "FIXED"
+                changes["fixed"].append(old["fid"])
+            # else: the check could not decide this run (manual, info): leave the row as it was.
         rows.append(row)
     for fp, r in found.items():
         n = highest.get(r["id"], 0) + 1
@@ -139,7 +152,7 @@ def merge(results: list[dict], previous: str | None, run_date: str):
 
 def render(doc: dict, previous: str | None, run_date: str, commit: str, repo: str, notes: dict | None = None) -> str:
     notes = notes or {}
-    meta, results = doc.get("meta", {}), doc["results"]
+    meta, results = doc.get("meta", {}), with_definitions(doc["results"])
     rows, changes = merge(results, previous, run_date)
     order = {r["id"]: i for i, r in enumerate(results)}
     category = {r["id"]: r["category"] for r in results}
@@ -174,7 +187,7 @@ def render(doc: dict, previous: str | None, run_date: str, commit: str, repo: st
         if not mine:
             out.append("No findings.")
             continue
-        out.append(table(COLUMNS, [[f"{r['fid']} <!-- fp: {r['fp']} def:{r['def']} -->", r["check"], r["sev"],
+        out.append(table(COLUMNS, [[f"{r['fid']} <!-- fp: {r['fp']} def:{r['def'] or '-'} -->", r["check"], r["sev"],
                                     r["status"], r["location"], r["evidence"], r["expected"], r["guide"],
                                     r["first"], r["last"]] for r in mine]))
     ticked = parse_ticked(previous)

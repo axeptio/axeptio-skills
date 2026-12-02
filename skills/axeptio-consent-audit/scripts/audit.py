@@ -15,6 +15,7 @@ import hashlib
 import json
 import pathlib
 import re
+import subprocess
 import sys
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -30,7 +31,8 @@ MAX_BYTES = 1_000_000
 
 LOG = re.compile(r"\b(Log\.[dviwe]|println|print|NSLog|os_log|logger\.\w+|Logger\.\w+)\s*\(")
 BEARER = re.compile(r"(?i)(bearer|authtoken|auth_token)")
-LITERAL_VAR = re.compile(r"(?i)\b(?:let|var|val)\s+\w*(?:token|bearer)\w*\s*(?::\s*\w+\s*)?=\s*\"([^\"<$\\][^\"]{7,})\"")
+LITERAL_VAR = re.compile(r"(?i)\b(?:let|var|val)\s+(\w*(?:token|bearer)\w*)\s*(?::\s*\w+\s*)?=\s*\"([^\"<$\\][^\"]{7,})\"")
+KEY_NAME = re.compile(r"(?i)(key|name|param|header|field)$")
 SIGN_OUT = re.compile(r"\b(?:fun|func)\s+(?:sign_?[oO]ut|log_?[oO]ut)\b")
 WEBVIEW = re.compile(r"\b(WebView|CustomTabsIntent|WKWebView|SFSafariViewController)\b")
 
@@ -52,11 +54,28 @@ def parse_version(raw: str | None) -> tuple[int, int, int] | None:
     return int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
 
 
+def literal_tokens(line: str) -> list[str]:
+    """Token-like string literals assigned to a token/bearer variable; key names are not tokens."""
+    return [m.group(2) for m in LITERAL_VAR.finditer(line)
+            if not KEY_NAME.search(m.group(1)) and not re.fullmatch(r"[A-Za-z_]+", m.group(2))
+            and not re.search(r"\s", m.group(2))]
+
+
+def listed_files(root: pathlib.Path) -> list[pathlib.Path]:
+    """Tracked and untracked-but-not-ignored files; a plain walk outside a git work tree."""
+    try:
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                             capture_output=True, check=True)
+        return sorted(root / p for p in out.stdout.decode().split("\0") if p)
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(root.rglob("*"))
+
+
 class Repo:
     def __init__(self, root: pathlib.Path):
         self.root = root
         self.files: dict[str, list[str]] = {}
-        for p in sorted(root.rglob("*")):
+        for p in listed_files(root):
             rel = p.relative_to(root)
             if any(part in SKIP_DIRS for part in rel.parts) or not p.is_file():
                 continue
@@ -88,7 +107,9 @@ class Repo:
 
 
 def definition(cid: str) -> str:
-    raw = json.dumps(CHECK_DEFS[cid], sort_keys=True) + str(REVISION.get(cid, 1))
+    """Hash of what decides the outcome: wording and links are left out, so editing them is not a rule change."""
+    c = CHECK_DEFS[cid]
+    raw = json.dumps([cid, c["severity"], c["platforms"], c["flow"], REVISION.get(cid, 1)])
     return hashlib.sha1(raw.encode()).hexdigest()[:8]
 
 
@@ -96,8 +117,8 @@ def clean(line: str, secrets=()) -> str:
     out = line.strip()
     for s in secrets:
         out = out.replace(s, mask(s))
-    for m in LITERAL_VAR.finditer(out):
-        out = out.replace(m.group(1), mask(m.group(1)))
+    for value in literal_tokens(out):
+        out = out.replace(value, mask(value))
     return out[:120]
 
 
@@ -167,9 +188,23 @@ def detect(repo: Repo):
     return platforms, flows or ["brands"], evidence
 
 
+def gradle_variable(repo: Repo, name: str):
+    """Value of a Gradle variable: its last version-like literal (val x = ... "1.4.1"), or gradle.properties."""
+    for rel, n, line in repo.grep(rf"\b(?:val|def|var)\s+{re.escape(name)}\b|^\s*{re.escape(name)}\s*=", BUILD):
+        found = re.findall(r"\"?(\d+\.\d+(?:\.\d+)?)\"?", line.split("=", 1)[-1])
+        if found:
+            return found[-1], (rel, n, line)
+    return None, None
+
+
 def android_version(repo: Repo):
     for rel, n, line in repo.grep(r"io\.axeptio:sdk:([^\"'\s)]+)", {".gradle", ".kts", ".toml"}):
-        return re.search(r"io\.axeptio:sdk:([^\"'\s)]+)", line).group(1), (rel, n, line)
+        raw = re.search(r"io\.axeptio:sdk:([^\"'\s)]+)", line).group(1)
+        var = re.fullmatch(r"\$\{?(\w+)\}?", raw)
+        if var:
+            value, _ = gradle_variable(repo, var.group(1))
+            return (value or raw), (rel, n, line)
+        return raw, (rel, n, line)
     for rel, n, line in repo.grep(r"module\s*=\s*\"io\.axeptio:sdk\"", {".toml"}):
         m = re.search(r"version\s*=\s*\"([^\"]+)\"", line)
         if m:
@@ -292,7 +327,7 @@ def _ios_debug_guarded(lines, idx) -> bool:
 def c_auth04(c: Ctx):
     hits = []
     for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
-        window = c.repo.files[rel][max(0, n - 4):n - 1]
+        window = c.repo.files[rel][max(0, n - 4):n]
         if "/debug/" not in rel and not any("BuildConfig.DEBUG" in w for w in window):
             hits.append((rel, n, line))
     for rel, n, line in c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"}):
@@ -311,33 +346,38 @@ def c_evt07(c: Ctx):
 
 
 def _sdk_token_literals(c: Ctx, plat):
+    var = [h for h in c.repo.grep(LITERAL_VAR, SOURCE) if literal_tokens(h[2]) and "Axeptio" in c.repo.text(h[0])]
     if plat == "android":
-        hits = c.repo.grep(r"^\s*token\s*=\s*\"[^\"<]", {".kt", ".java"})
-        hits = [h for h in hits if "AxeptioSDK" in c.repo.text(h[0])]
-        props = c.repo.grep(r"(?i)^\s*axeptio\w*token\s*=\s*\S{8,}", {".properties"})
-    else:
-        hits = c.repo.grep(r"authToken:\s*\"[^\"<]", {".swift"})
-        props = c.repo.grep(r"(?i)^\s*\w*token\w*\s*=\s*[^$\s]\S{7,}", {".xcconfig"})
-        for rel, lines in c.repo.files.items():
-            if rel.endswith(".plist"):
-                for i, line in enumerate(lines[:-1]):
-                    if re.search(r"(?i)<key>\w*token\w*</key>", line):
-                        m = re.search(r"<string>([^<$][^<]{7,})</string>", lines[i + 1])
-                        if m:
-                            props.append((rel, i + 2, lines[i + 1]))
-    var = c.repo.grep(LITERAL_VAR, SOURCE)
-    files = {h[0] for h in hits}
-    hits += [h for h in var if h[0] in files or ("Axeptio" in c.repo.text(h[0]))]
-    return hits + props
+        hits = [h for h in c.repo.grep(r"^\s*token\s*=\s*\"[^\"<]", {".kt", ".java"}) if "AxeptioSDK" in c.repo.text(h[0])]
+        hits += c.repo.grep(r"(?i)^\s*axeptio\w*token\s*=\s*\S{8,}", {".properties"})
+        hits += c.repo.grep(r"(?i)buildConfigField\(\s*\"String\"\s*,\s*\"\w*token\w*\"\s*,\s*\"\\\"[^\"\\$<]{8,}", {".kts", ".gradle"})
+        hits += c.repo.grep(r"(?i)<string name=\"\w*token\w*\">[^<@$\s]{8,}</string>", {".xml"})
+        return hits + var
+    hits = c.repo.grep(r"authToken:\s*\"[^\"<]", {".swift"})
+    hits += c.repo.grep(r"(?i)^\s*\w*token\w*\s*=\s*[^$\s]\S{7,}", {".xcconfig"})
+    for rel, lines in c.repo.files.items():
+        if rel.endswith(".plist"):
+            for i, line in enumerate(lines[:-1]):
+                if re.search(r"(?i)<key>\w*token\w*</key>", line) and re.search(r"<string>([^<$][^<]{7,})</string>", lines[i + 1]):
+                    hits.append((rel, i + 2, lines[i + 1]))
+    return hits + var
+
+
+TOKEN_ARG = {"android": r"^\s*token\s*=\s*[^\"\s]", "ios": r"authToken:\s*[^\"\s]"}
 
 
 def c_token(cid, plat):
     def run(c: Ctx):
         hits = _sdk_token_literals(c, plat)
         for _, _, line in hits:
-            for m in re.finditer(r"\"([^\"]{8,})\"|=\s*(\S{8,})\s*$", line):
-                c.secrets.add(m.group(1) or m.group(2))
-        c.emit(cid, "finding" if hits else "pass", hits)
+            for m in re.finditer(r"\"([^\"\\]{8,})|>([^<]{8,})<|=\s*(\S{8,})\s*$", line):
+                c.secrets.add(m.group(1) or m.group(2) or m.group(3))
+        if hits:
+            c.emit(cid, "finding", hits)
+        elif c.repo.has(TOKEN_ARG[plat], SOURCE):
+            c.emit(cid, "pass")
+        else:
+            c.emit(cid, "manual", evidence="token argument not found; check where the bearer token comes from")
     return run
 
 
@@ -467,7 +507,8 @@ def c_and12(c: Ctx):
     listeners = c.repo.grep(r"setEventListener\(", {".kt", ".java"})
     if not listeners:
         c.absent("AND-12", "setEventListener with onError", r"AxeptioSDK\.initialize")
-    elif any(c.repo.has(r"\bonError\b", files={h[0]}) for h in listeners):
+    elif any(c.repo.has(r"\bonError\b", files={h[0]}) for h in listeners) or any(
+            c.repo.has(r"\bonError\b", files={h[0]}) for h in c.repo.grep(r":\s*AxeptioEventListener\b", SOURCE)):
         c.emit("AND-12", "pass")
     else:
         c.emit("AND-12", "finding", listeners[:1], evidence=f"(absent) onError — {clean(listeners[0][2])}")
@@ -479,10 +520,20 @@ def c_ios02(c: Ctx):
         c.absent("IOS-02", "Axeptio.shared.initialize", r"AxeptioSDK")
     elif len(inits) > 1:
         c.emit("IOS-02", "finding", inits)
-    elif c.repo.has(r"@main|didFinishLaunchingWithOptions|@UIApplicationMain", files={inits[0][0]}):
+    elif _called_from(c, inits[0], r"@main|didFinishLaunchingWithOptions|@UIApplicationMain", r"\bfunc\s+(\w+)"):
         c.emit("IOS-02", "pass")
     else:
         c.emit("IOS-02", "finding", inits)
+
+
+def _called_from(c: Ctx, hit, entry_rx, fn_rx) -> bool:
+    """The call is in an entry-point file, or one hop away: its enclosing function is called from one."""
+    rel, n, _ = hit
+    entries = {h[0] for h in c.repo.grep(entry_rx, SOURCE)}
+    if rel in entries:
+        return True
+    names = [m.group(1) for l in c.repo.files[rel][:n] for m in [re.search(fn_rx, l)] if m]
+    return bool(names) and any(c.repo.has(rf"\b{names[-1]}\(", files={e}) for e in entries)
 
 
 def c_ios03(c: Ctx):
