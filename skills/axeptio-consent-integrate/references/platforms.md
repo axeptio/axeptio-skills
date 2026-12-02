@@ -34,7 +34,7 @@ Each step names what to build and links to the guide section that holds the deta
 
 1. Read the example walk-through. Do not copy its demo-only parts: the in-state token and the lack of accessibility — [react-native#how-the-example-app-calls-the-api](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/react-native.md#how-the-example-app-calls-the-api).
 2. Tokens in `react-native-keychain` or a backend — [react-native#store-tokens-securely](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/react-native.md#store-tokens-securely).
-3. Launch sequence as in [headless-other#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/headless-other.md#initialise).
+3. Expo: `react-native-keychain` is a native module and needs a dev build (not Expo Go). Pick a version whose peer range includes the app's React Native version. Launch sequence as in [headless-other#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/headless-other.md#initialise).
 4. Error handling and offline queue — [react-native#handle-errors-and-retries](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/react-native.md#handle-errors-and-retries), [react-native#queue-consent-submissions-offline](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/react-native.md#queue-consent-submissions-offline).
 5. Then follow **Common headless steps**.
 
@@ -47,19 +47,21 @@ Each step names what to build and links to the guide section that holds the deta
 
 ## Common headless steps (Brands and TCF)
 
-1. **Configuration:** pinned `defaultConfigId`, or geolocation, chosen by device language — [consent-workflow#1-resolve-the-configuration](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#1-resolve-the-configuration), [consent-workflow#languages](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#languages).
-2. **Read before UI:** `service` and `identifier` are required; `{"accept":false}` or `404` = no consent — [consent-workflow#2-read-the-stored-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#2-read-the-stored-consent).
+1. **Configuration:** pinned → `defaultConfigId`. Choose by device language or geolocation only when the project has several configurations and the user wants that; a shared web page needs the same `configId` — [consent-workflow#1-resolve-the-configuration](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#1-resolve-the-configuration), [consent-workflow#languages](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#languages).
+2. **Read before UI:** `service` and `identifier` are required. No consent = `{"accept":false}` **with no `preferences`**, or `404`; a stored Reject all also has `accept: false` but carries `preferences` — [consent-workflow#2-read-the-stored-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#2-read-the-stored-consent).
 3. **Screens:**
-   - Brands: [screens](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md) — welcome, purpose steps, read-only steps, vendor rows keyed on `name`, Accept / Reject / Save with equal weight.
+   - Brands: the per-config categories endpoint carries the welcome screen, the steps and the full vendor objects, so a separate vendors call is optional. See [screens](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md) — welcome, purpose steps, read-only steps, vendor rows keyed on `name`, Accept / Reject / Save with equal weight.
    - TCF: [tcf#which-endpoint-when](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/tcf.md#which-endpoint-when) — GVL status, projection, standard info, IAB texts.
    - Both: [accessibility](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/accessibility.md) for every screen.
 4. **Submit:**
    - Brands: body per [screens#buttons-and-what-they-send](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#buttons-and-what-they-send) and [consent-model](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-model.md). All 7 Google Consent Mode signals go inside `preferences`.
    - TCF: encode with a cached GVL version and your registered `cmpId`, then submit `tcString`, `cmpVersion` and `gdprApplies` — [tcf#encode-a-tc-string](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/tcf.md#encode-a-tc-string), [tcf#submit-a-tcf-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/tcf.md#submit-a-tcf-consent). The guide does not yet say when TCF `accept` is true: ask the user, and flag it in the summary.
-5. **Errors:** `401`, `429` with `Retry-After`, `5xx` backoff, offline queue. Never re-ask because a request failed — [consent-workflow#4-submit-the-choice](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#4-submit-the-choice), [overview#error-codes](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/overview.md#error-codes).
+5. **Offline queue:** keep a pending choice until a `2xx` ([consent-workflow#4-submit-the-choice](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#4-submit-the-choice)). Where the React Native sample drops items after 3 retries, the workflow page wins.
+   **Errors:** `401`, `429` with `Retry-After`, `5xx` backoff, offline queue. Never re-ask because a request failed — [consent-workflow#4-submit-the-choice](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#4-submit-the-choice), [overview#error-codes](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/overview.md#error-codes).
 6. **Cache, ask again, clear:** [consent-workflow#5-keep-the-cache-in-step](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#5-keep-the-cache-in-step), [consent-workflow#when-to-ask-again](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#when-to-ask-again), [consent-workflow#clear-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#clear-consent).
 7. **Vendor SDKs:** start only when on, stop when switched off; forward Google Consent Mode to the Google SDK; add a "Manage consent" entry — [screens#manage-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#manage-consent), [screens#google-consent-mode-step](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#google-consent-mode-step).
-8. **Events** (only where policy and consent allow):
+8. **Events.** Ask the user whether the app sends analytics, and whether Axeptio turned on server events for the project. Send only where policy and consent allow:
+   - `X-Mobile-Platform: headless` is the events **HTTP header**; the consent body's `headers.x-mobile-platform` (for example `react-native`) is stored metadata, not an HTTP header.
    - Send the headers and types in [events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/events.md); use widget names, not legacy ones.
    - With server events on, the server records `cookies:loaded`, outcomes and `cookies:open` — [events#server-emitted-events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/events.md#server-emitted-events).
 9. **Responses:** ignore unknown fields, keep an app default for every optional field — [overview#response-fields](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/overview.md#response-fields), [screens#labels-images-and-layout](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#labels-images-and-layout). While production runs 0.27.0, send `X-Device-OS` on every event batch — [events#source-attribution](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/events.md#source-attribution).
@@ -67,7 +69,18 @@ Each step names what to build and links to the guide section that holds the deta
 
 ## webview — share consent with web pages (add-on)
 
-1. Reuse the stored consent token as `axeptio_token`, never the bearer — [webview-consent-sharing#the-one-rule-reuse-the-same-token](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#the-one-rule-reuse-the-same-token).
+1. Reuse the stored consent token as `axeptio_token`, never the bearer. Sharing only works with consents submitted to production — [webview-consent-sharing#the-one-rule-reuse-the-same-token](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#the-one-rule-reuse-the-same-token).
 2. Build the URL with the guide's helper rules — [webview-consent-sharing#building-the-url](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#building-the-url). SDK apps read `axeptioToken` / `getAxeptioToken`.
 3. Match the production store, the `cookies` collection and the page's `configId` — [webview-consent-sharing#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#requirements).
 4. In the web page, listen through `window._axcb` — [webview-consent-sharing#listening-for-consent-inside-the-web-page](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#listening-for-consent-inside-the-web-page).
+
+## Guide gaps (decide, then report in the summary)
+
+The guide does not yet define these. Make the choice the user approves, and list it under **guide gaps** in your summary:
+
+- TCF: when `accept` is `true`, and what goes in `preferences.vendors`.
+- Brands "Save my choices": the value recorded for read-only-step vendors, which categories drive `ad_*` versus `analytics_storage`, the three other Google Consent Mode signals, and where the Google Consent Mode step goes (`googleConsentMode.position`).
+- `hiddenVendors`: the guide says to ask Axeptio.
+- `buttons` labels: where they sit in the response, and which key holds Reject all.
+- Essential vendors: "no always-active label" ([screens](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#purpose-steps-layout-and-read-only-steps)) versus "Always on" ([accessibility](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/accessibility.md#5-switch)).
+- No vendor SDK, no Google SDK or no sign-out in the app: leave one clearly named hook, for example `applyConsent()` or `clearConsent()`, and list it as a placeholder.
