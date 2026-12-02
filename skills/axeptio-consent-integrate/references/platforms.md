@@ -79,8 +79,9 @@ Each step names what to build and links to the guide section that holds the deta
 The guide does not yet define these. Make the choice the user approves, and list it under **guide gaps** in your summary:
 
 - TCF: when `accept` is `true`, and what goes in `preferences.vendors`.
-- Brands "Save my choices": the value recorded for read-only-step vendors, which categories drive `ad_*` versus `analytics_storage`, the three other Google Consent Mode signals, and where the Google Consent Mode step goes (`googleConsentMode.position`).
+- Brands read-only (info) step vendors: the web widget records them as `true` on **every** completion — Accept all, Reject all, Save my choices, continue without consent — and leaves them out of the `accept` computation, so a refusal stays `accept: false`. The guide's Reject all row says every vendor `false`; use the widget rule by default and report the difference. Vendors on steps with switches are not forced: Reject all sends `false`, Accept all `true`.
+- Google Consent Mode: the widget sets only the 4 signals of its Consent Mode step (`ad_storage`, `ad_user_data`, `ad_personalization`, `analytics_storage`), each from its own toggle, untouched = `denied`. Whether to also send the other 3 is guide gap GG-03. `googleConsentMode.position: "last"` puts the step last; any other value puts it right after the welcome screen.
 - `hiddenVendors`: the guide says to ask Axeptio.
-- `buttons` labels: they sit on each `configurations[]` entry of `GET /mobile/configurations/{projectId}`, and empty labels are omitted. Which key holds Reject all is not confirmed yet (`dismiss` is likely), so keep a local label for it.
+- `buttons` labels: they sit on each `configurations[]` entry of `GET /mobile/configurations/{projectId}`, and empty labels are omitted. The widget uses `dismiss` for Reject all (a full reject: info-step vendors still `true`, all Consent Mode signals `denied`); keep a local fallback label.
 - Essential vendors: follow [screens](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#purpose-steps-layout-and-read-only-steps) — no switch, no "always active" label. The accessibility page is being aligned with it.
 - No vendor SDK, no Google SDK or no sign-out in the app: leave one clearly named hook, for example `applyConsent()` or `clearConsent()`, and list it as a placeholder.
