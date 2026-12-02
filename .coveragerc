@@ -1,0 +1,7 @@
+[run]
+branch = True
+source = skills
+omit = tests/*
+
+[report]
+show_missing = True
