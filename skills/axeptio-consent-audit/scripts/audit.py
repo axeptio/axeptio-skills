@@ -649,7 +649,7 @@ def main(argv=None) -> int:
     try:
         out = scan(a.repo, latest)
     except NoSdkError as e:
-        print(json.dumps({"error": str(e)}))
+        print(f"audit.py: {e}", file=sys.stderr)
         return 2
     print(json.dumps(out, indent=1, ensure_ascii=False))
     return 0

@@ -74,11 +74,18 @@ def parse_progress(text: str | None) -> list[list[str]]:
     if not text or "## Progress" not in text:
         return []
     block = text.split("## Progress", 1)[1].split("\n## ", 1)[0]
-    return [split_cells(l) for l in block.splitlines() if re.match(r"^\|\s*\d{4}-\d{2}-\d{2}\s*\|", l)]
+    rows = [split_cells(l) for l in block.splitlines() if re.match(r"^\|\s*\d{4}-\d{2}-\d{2}\s*\|", l)]
+    # Reports written before the Retired column existed have 9 cells.
+    return [(r + ["0"] * len(PROGRESS))[:len(PROGRESS)] for r in rows]
+
+
+def manual_key(text: str) -> str:
+    """A manual item is identified by its check ID and check text, not its evidence, which moves."""
+    return text.split(" (", 1)[0].split(" [", 1)[0].strip()
 
 
 def parse_ticked(text: str | None) -> set[str]:
-    return {m.group(1).strip() for m in re.finditer(r"^- \[[xX]\] (.+)$", text or "", re.M)}
+    return {manual_key(m.group(1)) for m in re.finditer(r"^- \[[xX]\] (.+)$", text or "", re.M)}
 
 
 def location(r: dict) -> str:
@@ -95,7 +102,7 @@ def with_definitions(results: list[dict]) -> list[dict]:
     out = []
     for r in results:
         if not r.get("def") or r["def"].startswith("prose"):
-            raw = json.dumps([r["id"], r.get("severity"), r.get("check"), r.get("expected")])
+            raw = json.dumps([r["id"], r.get("check"), r.get("expected")])
             r = {**r, "def": "p" + hashlib.sha1(raw.encode()).hexdigest()[:7]}
         out.append(r)
     return out
@@ -196,7 +203,7 @@ def render(doc: dict, previous: str | None, run_date: str, commit: str, repo: st
         if r["outcome"] != "manual":
             continue
         text = f"{r['id']} — {r['check']}" + (f" ({r['evidence']})" if r.get("evidence") else "") + f" {r['guide']}"
-        manual.append(("- [x] " if text in ticked else "- [ ] ") + text)
+        manual.append(("- [x] " if manual_key(text) in ticked else "- [ ] ") + text)
     out += ["", "## Manual verification", ""] + (manual or ["None."])
     na = [[r["id"], esc(r.get("reason") or "")] for r in results if r["outcome"] == "na"]
     out += ["", "## Not applicable", "", table(["Check", "Reason"], na) if na else "None."]
@@ -228,6 +235,10 @@ def main(argv=None) -> int:
     ap.add_argument("--notes")
     a = ap.parse_args(argv)
     doc = json.loads(pathlib.Path(a.results).read_text())
+    if not isinstance(doc.get("results"), list):
+        print(json.dumps({"error": "results file has no results list; for a headless app write "
+                                   "{\"meta\": {}, \"results\": [...]} yourself"}))
+        return 2
     notes = json.loads(pathlib.Path(a.notes).read_text()) if a.notes else None
     out = pathlib.Path(a.out)
     previous = out.read_text() if out.exists() else None
