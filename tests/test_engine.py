@@ -221,6 +221,29 @@ class SnippetTest(unittest.TestCase):
         })
         self.assertEqual(got["IOS-02"], "pass")
 
+    def test_gradle_variable_version_is_resolved(self):
+        got = self.scan({
+            "app/build.gradle.kts": 'val axeptioVersion = providers.gradleProperty("axeptioVersion").getOrElse("1.3.0")\ndependencies { implementation("io.axeptio:sdk:$axeptioVersion") }\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-01"], "finding:app/build.gradle.kts")
+
+    def test_label_text_is_not_a_token(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/main/res/values/strings.xml": '<resources>\n<string name="config_label_token">Bearer token</string>\n</resources>\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n",
+        })
+        self.assertEqual(got["AND-01"], "pass")
+
+    def test_listener_on_error_in_another_file(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.setEventListener(Logger)\n",
+            "app/src/Logger.kt": "object Logger : AxeptioEventListener {\n    override fun onError(error: AxeptioError) {}\n}\n",
+        })
+        self.assertEqual(got["AND-12"], "pass")
+
     def test_version_compare(self):
         self.assertEqual(audit.parse_version("v1.4.1"), (1, 4, 1))
         self.assertEqual(audit.parse_version("1.4"), (1, 4, 0))
