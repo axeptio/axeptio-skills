@@ -33,7 +33,9 @@ Only a human sets `ACCEPTED`, by editing the row's status and adding a reason. K
 
 - Repository: `<name>` at `<commit>`
 - Last run: <YYYY-MM-DD>
-- Detected: <platform>, <native SDK x.y.z | headless API>, flow <Brands | TCF | both> (evidence: `<file:line>`)
+- Detected: <platform>, <native SDK x.y.z | headless API> (evidence: `<file:line>`)
+- Detected: flow <Brands | TCF | both> (evidence: `<file:line>`)
+- Detected: <add-on, e.g. WebView sharing> (evidence: `<file:line>`)
 - Tracks: core, <overlay>, <webview?>
 - Guide: headless-cmp-client `<commit>` · API target 0.28.0 (0.27.0 accepted) · live prod <v>, staging <v>
 - Latest SDK: iOS <v>, Android <v>

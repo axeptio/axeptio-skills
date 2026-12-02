@@ -52,11 +52,11 @@ For each check, read the code named in `Look for`, follow the call sites, and re
 
 - **finding:** **one row per check per file**. `Location` lists every line, e.g. `App.js:175, 270, 308`. Evidence is the first occurrence (up to 2 lines, masked).
   - When a check finds something *missing* (no `429` handling, no timeout), anchor it at the most relevant call site and start the evidence with `(absent)`.
-- **pass:** do not list it.
+- **pass:** do not list it. Rows removed by the `Applies` / `Flow` filter are not listed either.
 - **N/A:** a one-word reason. Use these where they fit, or coin one: `sdk-handles`, `no-sdk`, `flow-brands`, `flow-tcf`, `no-webview`, `no-events`, `no-vendor-sdk`, `no-google-sdk`, `no-sign-out`, `not-rn`.
 - **manual:** a checklist item with its guide link. Use it for anything that needs runtime behaviour, visuals, or code outside the repository (a web page, a backend).
 
-**Overlaps:** an overlay row marked `Refines <ID>` and its core check describe the same defect. If both fire on the same file, write one row: the core ID, the higher severity, and both guide links. Do not count it twice.
+**Overlaps:** an overlay row marked `Refines <ID>` and its core check describe the same defect. If both fire on the same file, write one row per refined core ID that fired, each with the higher severity and both guide links. Do not add a separate overlay row.
 
 **Severity:** it comes from the catalogue. Do not change it, except where a row states a condition. Rows with severity INFO go only under **Info** and are not counted.
 
@@ -79,6 +79,7 @@ Print only:
 - the report path;
 - the per-severity counts of open findings;
 - the IDs that are NEW, FIXED or REOPENED in this run;
-- the 3 highest-severity open findings, each with its guide link.
+- the 3 highest-severity open findings (ties: catalogue order), each with its guide link;
+- on the first run, a reminder to commit the report.
 
 Then offer the integrate skill (`axeptio-consent-integrate`) to fix them.
