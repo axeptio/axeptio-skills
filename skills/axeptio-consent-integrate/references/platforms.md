@@ -62,7 +62,8 @@ Each step names what to build and links to the guide section that holds the deta
 8. **Events** (only where policy and consent allow):
    - Send the headers and types in [events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/events.md); use widget names, not legacy ones.
    - With server events on, the server records `cookies:loaded`, outcomes and `cookies:open` — [events#server-emitted-events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/events.md#server-emitted-events).
-9. **Deprecations:** log `Deprecation` / `Sunset` headers; watch the changelog — [changelog#recommended-client-policy](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/changelog.md#recommended-client-policy).
+9. **Responses:** ignore unknown fields, keep an app default for every optional field — [overview#response-fields](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/overview.md#response-fields), [screens#labels-images-and-layout](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#labels-images-and-layout). While production runs 0.27.0, send `X-Device-OS` on every event batch — [events#source-attribution](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/events.md#source-attribution).
+10. **Deprecations:** log `Deprecation` / `Sunset` headers; watch the changelog — [changelog#recommended-client-policy](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/changelog.md#recommended-client-policy).
 
 ## webview — share consent with web pages (add-on)
 

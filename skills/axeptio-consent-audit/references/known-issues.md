@@ -60,4 +60,3 @@ Upcoming behaviour change (not a defect): from the release after 1.4.1, a Brands
 | ID    | Topic                                                                                  |
 | ----- | -------------------------------------------------------------------------------------- |
 | GG-01 | When a TCF consent should carry `accept: true`, and what goes in `preferences.vendors` |
-| GG-02 | Tolerance of unknown response fields on `/mobile/*` (stated only for `/stats`)         |
