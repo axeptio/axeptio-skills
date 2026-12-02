@@ -12,7 +12,7 @@ description: Audit an app's existing Axeptio consent integration (iOS or Android
 **Rules:**
 
 - Never edit the audited code. The only file you write is the report.
-- Never print a secret. Mask tokens in evidence: first 4 characters, then `…`.
+- Never print a secret. Mask tokens in evidence: keep the first 4 characters, then `…`. For a token built from a template (`` `project_${id}_token` ``), mask the whole literal part.
 - A check that needs runtime or visual review goes under **Manual verification**. It is never marked as passed.
 - Defects on Axeptio's side are not user findings. Report them from `references/known-issues.md`.
 
@@ -38,7 +38,7 @@ If `axeptio-consent-audit.md` exists (or the path the user gave), read it and fo
 - If both appear, run both.
 - If neither appears, ask the user.
 
-Record the evidence `file:line` for each detection. Several integrations in one repository: audit each and give them separate sections.
+"Calling the API" also means a base URL holding the host or `/mobile`, with relative paths such as `${apiBase}/consents/...`. Record one evidence `file:line` per detection; the header has one line per detection. Several integrations in one repository: audit each and give them separate sections.
 
 ## 3. Check versions
 
@@ -50,12 +50,17 @@ Run `references/core.md`, keeping only the rows whose `Applies` and `Flow` colum
 
 For each check, read the code named in `Look for`, follow the call sites, and record one outcome:
 
-- **finding:** one row per occurrence, with `file:line` and up to 2 lines of masked evidence.
+- **finding:** **one row per check per file**. `Location` lists every line, e.g. `App.js:175, 270, 308`. Evidence is the first occurrence (up to 2 lines, masked).
+  - When a check finds something *missing* (no `429` handling, no timeout), anchor it at the most relevant call site and start the evidence with `(absent)`.
 - **pass:** do not list it.
-- **N/A:** give a one-word reason (`sdk-handles`, `flow-brands`, `flow-tcf`, `no-webview`, `no-events`).
-- **manual:** add it to the checklist, with its guide link.
+- **N/A:** a one-word reason. Use these where they fit, or coin one: `sdk-handles`, `no-sdk`, `flow-brands`, `flow-tcf`, `no-webview`, `no-events`, `no-vendor-sdk`, `no-google-sdk`, `no-sign-out`, `not-rn`.
+- **manual:** a checklist item with its guide link. Use it for anything that needs runtime behaviour, visuals, or code outside the repository (a web page, a backend).
 
-Severity comes from the catalogue. Do not change it, except where a row states a condition. Match the SDK version in use against `references/known-issues.md`.
+**Overlaps:** an overlay row marked `Refines <ID>` and its core check describe the same defect. If both fire on the same file, write one row: the core ID, the higher severity, and both guide links. Do not count it twice.
+
+**Severity:** it comes from the catalogue. Do not change it, except where a row states a condition. Rows with severity INFO go only under **Info** and are not counted.
+
+**Known issues:** list a known issue when its `Applies when` matches the app. For the SDK tables, the app's SDK version must be in the affected range.
 
 ## 5. Write the report
 
@@ -69,11 +74,11 @@ Escape `|` in table cells as `\|`.
 
 ## 6. Summarise in chat
 
-Print:
+Print only:
 
 - the report path;
 - the per-severity counts of open findings;
 - the IDs that are NEW, FIXED or REOPENED in this run;
-- the top 3 blockers, each with its guide link.
+- the 3 highest-severity open findings, each with its guide link.
 
-Offer the integrate skill (`axeptio-consent-integrate`) to fix the findings.
+Then offer the integrate skill (`axeptio-consent-integrate`) to fix them.

@@ -1,6 +1,6 @@
 # Overlay: sharing consent with a WebView or Custom Tab
 
-Applies when the app opens web pages running the Axeptio widget (WebView, `WKWebView`, `SFSafariViewController`, Custom Tabs, `expo-web-browser`). Guide: [webview-consent-sharing](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md).
+Applies when the app opens web pages running the Axeptio widget (WebView, `WKWebView`, `SFSafariViewController`, Custom Tabs, `expo-web-browser`). The web page and its widget configuration are usually outside the repository: when a check depends on them, make it **manual**. Guide: [webview-consent-sharing](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md).
 
 | ID    | Flow | Look for                                                      | Expected                                                                      | Sev     | Guide                                                                                                                                                                                                            |
 | ----- | ---- | ------------------------------------------------------------- | ----------------------------------------------------------------------------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

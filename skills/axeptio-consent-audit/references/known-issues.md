@@ -1,12 +1,14 @@
 # Known issues
 
-Defects on Axeptio's side, as of **2026-12-02**. They are **never user findings**. List the ones that apply under **Known issues** in the report, with their status. Re-check `GET /mobile/changelog` and the SDK release notes: an item whose fix has shipped is no longer known — check whether the app now relies on the workaround.
+Defects on Axeptio's side, as of **2026-12-02**. They are **never user findings**. List the ones that apply under **Known issues** in the report, with their status. List an item when the app calls the endpoint or uses the feature it names (headless), or when the app's SDK version is in the affected range (SDK).
+
+An item counts as fixed when `GET /mobile/changelog` has a `fix` entry for the same endpoint dated after 2026-12-02, or when the SDK release notes name the fix. Then move it to **Info** as "fixed upstream in <version>" and check whether the app still carries a workaround for it.
 
 Status: `next` = fix in the next release (number not assigned yet) · `unscheduled` = known, no fix planned yet.
 
 ## Headless API (`/mobile/*`)
 
-| ID    | Flow   | Behaviour an app developer sees                                                                                                                               | Status      | Audit rule                                                                                        |
+| ID    | Flow   | Behaviour an app developer sees                                                                                                                               | Status      | Applies when / rule                                                                               |
 | ----- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------- |
 | KI-01 | Both   | With server events on, the server never emits `cookies:open` for a first-time headless visitor: the consent read answers `200 {"accept":false}`, not `404`    | next        | A missing client `cookies:open` is not a finding; do not tell the developer to add it             |
 | KI-02 | Both   | Swagger for `POST /mobile/analytics/evts` lists wrong `type` and `source` values, and its example sends `cookies:loaded`, `cookies:open`, `cookies:consent:*` | next        | Code that copies the Swagger example gets this note, not a finding. Trust the guide's event pages |

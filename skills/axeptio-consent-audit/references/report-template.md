@@ -6,9 +6,9 @@ Always write `axeptio-consent-audit.md` at the root of the audited repository, u
 
 ## Re-run algorithm
 
-1. If the file exists, read it first. Load every finding row with its hidden fingerprint, status, `First seen` and any `ACCEPTED` reason, plus the ticked manual items.
-2. Run all applicable checks. For each hit, compute the fingerprint `<CHECK-ID>|<file path>|<evidence>`. Normalise the evidence: trim it, collapse whitespace, and mask secrets. Never include the line number.
-3. Match each hit to an old row by fingerprint. If none matches, match by `<CHECK-ID>|<file path>` where only one candidate exists.
+1. If the file exists, read it first. Load every finding row with its fingerprint, status, `First seen` and any `ACCEPTED` reason, plus the ticked manual items.
+2. Run all applicable checks. A finding is **one row per check per file** (SKILL.md §4). Its fingerprint is `<CHECK-ID>:<file path>` (a `:`, so the table cell holds no pipe), with no line number and no evidence, so edits and moved lines keep the ID.
+3. Match each hit to an old row by fingerprint. A finding that moves to another file counts as FIXED in the old file and NEW in the new one.
 4. Set the status of each row:
 
 | Before         | Now found | New status                                  |
@@ -20,9 +20,9 @@ Always write `axeptio-consent-audit.md` at the root of the audited repository, u
 | `REOPENED`     | yes / no  | `OPEN` / `FIXED`                            |
 | `ACCEPTED`     | yes / no  | `ACCEPTED` (kept) / `FIXED`                 |
 
-5. Never reuse or renumber an ID. Never delete a row. Update `Location` to the current `file:line`.
-6. Append one row to **Progress**. Keep the ticks in **Manual verification**.
-7. In chat, print only the summary: per-severity counts, plus the IDs that are NEW, FIXED and REOPENED in this run.
+5. Never reuse or renumber an ID. Never delete a row. Refresh `Location` and `Evidence` with the current lines.
+6. Append one row to **Progress**. It counts open findings: `NEW`, `OPEN` and `REOPENED`; `ACCEPTED`, `FIXED` and INFO are not counted. Keep the ticks in **Manual verification**.
+7. In chat, print the summary of SKILL.md §6.
 
 Only a human sets `ACCEPTED`, by editing the row's status and adding a reason. Keep it as written.
 
@@ -93,4 +93,4 @@ Check `GET /mobile/changelog` for changes after this run.
 ## Info
 ````
 
-Put each row's fingerprint as an HTML comment at the end of its `Finding ID` cell, for example `AUTH-01-1 <!-- fp: AUTH-01|App.js|const apiToken = `project_…` -->`. Omit empty category sections. Put a category without findings in one line: `No findings.`
+Put each row's fingerprint as an HTML comment at the end of its `Finding ID` cell, for example `AUTH-01-1 <!-- fp: AUTH-01:App.js -->`. For each category in the tracks that ran, write `No findings.` when it has none. Omit categories that are out of scope, for example TCF in a Brands app. For a missing behaviour, start the evidence with `(absent)` and anchor it at the most relevant call site.
