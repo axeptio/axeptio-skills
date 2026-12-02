@@ -302,8 +302,11 @@ def c_ver06(c: Ctx):
         c.emit("VER-06", "manual", evidence="SDK version unresolved")
 
 
+BEARER_IN_URL = re.compile(r"(?i)[?&][\w-]+=\$?\{?[\w.]*(bearer|authtoken|auth_token)")
+
+
 def c_auth02(c: Ctx):
-    hits = [h for h in c.repo.grep(LOG, SOURCE) if BEARER.search(h[2])]
+    hits = [h for h in c.repo.grep(LOG, SOURCE) if BEARER.search(h[2])] + c.repo.grep(BEARER_IN_URL, SOURCE)
     c.emit("AUTH-02", "finding" if hits else "pass", hits)
 
 
@@ -482,8 +485,10 @@ def c_tcf(cid):
 def c_webshare(cid, token_rx):
     def run(c: Ctx):
         shares = c.repo.grep(r"axeptio_token", SOURCE)
-        if shares:
-            bad = [h for h in shares if not c.repo.has(token_rx, files={h[0]})]
+        if shares and all(BEARER.search(h[2]) for h in shares):
+            c.emit(cid, "na", reason="covered-by-WV-01")
+        elif shares:
+            bad = [h for h in shares if not BEARER.search(h[2]) and not c.repo.has(token_rx, files={h[0]})]
             c.emit(cid, "finding" if bad else "pass", bad)
         elif c.repo.has(WEBVIEW, SOURCE):
             c.emit(cid, "manual")
