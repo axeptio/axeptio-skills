@@ -1,0 +1,61 @@
+# Known issues
+
+Defects on Axeptio's side, as of **2026-12-02**. They are **never user findings**. List the ones that apply under **Known issues** in the report, with their status. Re-check `GET /mobile/changelog` and the SDK release notes: an item whose fix has shipped is no longer known — check whether the app now relies on the workaround.
+
+Status: `next` = fix in the next release (number not assigned yet) · `unscheduled` = known, no fix planned yet.
+
+## Headless API (`/mobile/*`)
+
+| ID    | Flow   | Behaviour an app developer sees                                                                                                                               | Status      | Audit rule                                                                                        |
+| ----- | ------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ------------------------------------------------------------------------------------------------- |
+| KI-01 | Both   | With server events on, the server never emits `cookies:open` for a first-time headless visitor: the consent read answers `200 {"accept":false}`, not `404`    | next        | A missing client `cookies:open` is not a finding; do not tell the developer to add it             |
+| KI-02 | Both   | Swagger for `POST /mobile/analytics/evts` lists wrong `type` and `source` values, and its example sends `cookies:loaded`, `cookies:open`, `cookies:consent:*` | next        | Code that copies the Swagger example gets this note, not a finding. Trust the guide's event pages |
+| KI-03 | Both   | Headless batches reject `app_att_authorized` (`app_att_denied` is accepted)                                                                                   | next        | `app_att_authorized` → this note. Other native-only types stay EVT-03                             |
+| KI-04 | Both   | Swagger marks `service` and `identifier` optional on the consent read; the API requires both (`400`)                                                          | unscheduled | Code missing them is still FLOW-02                                                                |
+| KI-05 | Both   | Swagger shows `/mobile/auth/me` returning `valid` (it returns `authorized`) and `/mobile/health` without auth (it needs a bearer)                             | unscheduled | Note only                                                                                         |
+| KI-06 | Brands | `GET /mobile/configurations?lang=`: opt-out screen texts resolve only for en and fr; other languages fall back to English                                     | unscheduled | Note when the app passes another `lang`                                                           |
+| KI-07 | Brands | Google Consent Mode step texts are served in English for every language except en and fr                                                                      | unscheduled | Note when GCM is on and the app is not en/fr                                                      |
+| KI-08 | TCF    | The back-office "manage cookies" label is ignored; the default text is always served                                                                          | unscheduled | Note only                                                                                         |
+| KI-09 | TCF    | A project with the legacy boolean Google Consent Mode setting shows Consent Mode off to SDKs, while the web TCF CMP shows it on                               | unscheduled | Note only                                                                                         |
+
+## iOS SDK (`native-ios-sdk`)
+
+`next` = planned 1.5.0.
+
+| ID     | Flow   | Affects | Behaviour                                                                                                                                 | Status      |
+| ------ | ------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| KI-I01 | Brands | ≤ 1.4.1 | Button labels customised in the back office are ignored; built-in texts shown                                                             | next        |
+| KI-I02 | Brands | ≤ 1.4.1 | The welcome screen's top title (small line above the title) is not shown                                                                  | next        |
+| KI-I03 | Brands | ≤ 1.4.1 | The welcome illustration is always full width at 180pt; the configuration's image size is not read                                        | next        |
+| KI-I04 | Brands | ≤ 1.4.1 | A failed consent POST retried later is rebuilt from the vendor list at retry time; renamed or removed vendors can change keys or `accept` | unscheduled |
+| KI-I05 | Brands | 1.4.1   | With Google Consent Mode on, if vendor data fails to load offline, no fail-closed Consent Mode update is sent                             | unscheduled |
+| KI-I06 | TCF    | ≤ 1.4.1 | A partial choice is recorded in Axeptio with `accept: true`; the TC string on the device is correct                                       | next        |
+| KI-I07 | TCF    | 1.4.1   | The consent record carries no per-vendor map and no configuration name                                                                    | next        |
+| KI-I08 | TCF    | 1.4.1   | The TC string has no disclosed-vendors segment; consent and legitimate-interest bits are correct                                          | unscheduled |
+| KI-I09 | TCF    | 1.4.1   | German wording "In dieser App" differs from the web CMP                                                                                   | unscheduled |
+| KI-I10 | Both   | 1.4.1   | Apps using both Brands and TCF share one consent timestamp, so TCF renewal and expiry dates can be wrong                                  | unscheduled |
+
+## Android SDK (`native-android-sdk`)
+
+`next` = the release after 1.4.1.
+
+| ID     | Flow   | Affects     | Behaviour                                                                                                                               | Status      |
+| ------ | ------ | ----------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
+| KI-A01 | TCF    | 1.2.0–1.4.1 | A partial choice is recorded in Axeptio with `accept: true`; the app's consent and `IABTCF_*` keys are correct                          | next        |
+| KI-A02 | TCF    | ≤ 1.4.1     | Consent records from the app list no vendors and no status in the back-office consent registry                                          | next        |
+| KI-A03 | Brands | ≤ 1.4.1     | Button labels customised in the back office are ignored; built-in texts shown                                                           | next        |
+| KI-A04 | Brands | ≤ 1.4.1     | The welcome screen's top title (small line above the title) is not shown                                                                | next        |
+| KI-A05 | Both   | ≤ 1.4.1     | Crash (`ActivityNotFoundException`) when a link in the consent screen is tapped on a device with no browser and no Custom Tabs provider | unscheduled |
+| KI-A06 | Brands | 1.4.0–1.4.1 | Google Consent Mode "?" help icon shown, opening an empty link, when the policy URL is empty                                            | unscheduled |
+| KI-A07 | Brands | 1.4.0–1.4.1 | Google Consent Mode "?" help icon keeps light colours in dark mode                                                                      | unscheduled |
+| KI-A08 | Brands | ≤ 1.4.1     | Pressing Back twice quickly right after "Let me choose" can leave the choices screen open; nothing is saved                             | unscheduled |
+| KI-A09 | Brands | ≤ 1.4.1     | Unsaved toggles reset if the resolved configuration changes while the choices screen is open                                            | unscheduled |
+
+Upcoming behaviour change (not a defect): from the release after 1.4.1, a Brands illustration with no size draws at 120 dp square instead of full width 180 dp.
+
+## Guide gaps (not checkable yet)
+
+| ID    | Topic                                                                                  |
+| ----- | -------------------------------------------------------------------------------------- |
+| GG-01 | When a TCF consent should carry `accept: true`, and what goes in `preferences.vendors` |
+| GG-02 | Tolerance of unknown response fields on `/mobile/*` (stated only for `/stats`)         |
