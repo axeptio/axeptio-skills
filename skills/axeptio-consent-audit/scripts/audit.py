@@ -266,32 +266,37 @@ def _below(value: str, minimum: tuple) -> bool:
 
 
 ANDROID_TOOLCHAIN = [
-    (r"\bminSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 33),
-    (r"\bcompileSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 36),
-    (r"jvmToolchain\((\d+)\)", lambda v: int(v) < 21),
-    (r"JavaVersion\.VERSION_(\d+)", lambda v: int(v) < 21),
-    (r"org\.jetbrains\.kotlin[\w.\-]*\"\)?\s*version\s*\"([\d.]+)\"", lambda v: _below(v, (2, 2, 0))),
-    (r"^\s*kotlin\s*=\s*\"([\d.]+)\"", lambda v: _below(v, (2, 2, 0))),
+    ("minSdk", r"\bminSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 33),
+    ("compileSdk", r"\bcompileSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 36),
+    ("JDK", r"jvmToolchain\((\d+)\)", lambda v: int(v) < 21),
+    ("JDK", r"JavaVersion\.VERSION_(\d+)", lambda v: int(v) < 21),
+    ("Kotlin", r"org\.jetbrains\.kotlin[\w.\-]*\"\)?\s*version\s*\"([\d.]+)\"", lambda v: _below(v, (2, 2, 0))),
+    ("Kotlin", r"^\s*kotlin\s*=\s*\"([\d.]+)\"", lambda v: _below(v, (2, 2, 0))),
 ]
 IOS_TOOLCHAIN = [
-    (r"IPHONEOS_DEPLOYMENT_TARGET\s*=\s*([\d.]+)", lambda v: _below(v, (17, 0, 0))),
-    (r"\.iOS\(\.v(\d+)", lambda v: int(v) < 17),
-    (r"swift-tools-version:\s*([\d.]+)", lambda v: _below(v, (5, 9, 0))),
+    ("iOS deployment target", r"IPHONEOS_DEPLOYMENT_TARGET\s*=\s*([\d.]+)", lambda v: _below(v, (17, 0, 0))),
+    ("iOS deployment target", r"\.iOS\(\.v(\d+)", lambda v: int(v) < 17),
+    ("Swift tools", r"swift-tools-version:\s*([\d.]+)", lambda v: _below(v, (5, 9, 0))),
 ]
+REQUIRED_TOOLCHAIN = {"android": {"minSdk", "compileSdk", "JDK", "Kotlin"}, "ios": {"iOS deployment target"}}
 
 
 def c_ver03(c: Ctx):
-    hits, parsed = [], False
+    """A pass needs every required value read and none below minimum; anything unread stays manual."""
+    hits, seen = [], set()
     rules = (ANDROID_TOOLCHAIN if "android" in c.platforms else []) + (IOS_TOOLCHAIN if "ios" in c.platforms else [])
-    for rx, bad in rules:
+    for group, rx, bad in rules:
         for rel, n, line in c.repo.grep(rx, BUILD | {".swift"}):
-            parsed = True
+            seen.add(group)
             if bad(re.search(rx, line).group(1)):
                 hits.append((rel, n, line))
+    missing = sorted(set().union(*(REQUIRED_TOOLCHAIN[p] for p in c.platforms)) - seen)
     if hits:
         c.emit("VER-03", "finding", hits)
+    elif missing:
+        c.emit("VER-03", "manual", evidence="not found in build files: " + ", ".join(missing))
     else:
-        c.emit("VER-03", "pass" if parsed else "manual")
+        c.emit("VER-03", "pass")
 
 
 def c_ver06(c: Ctx):
@@ -400,12 +405,14 @@ def c_and02(c: Ctx):
         registered = c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"})
         if not registered:
             continue
-        if arel == rel:
+        enclosing = [re.search(r"fun\s+(\w+)", l).group(1)
+                     for l in c.repo.files[rel][:n] if re.search(r"\bfun\s+\w+", l)]
+        if not enclosing:
+            continue
+        if arel == rel and enclosing[-1] == "onCreate":
             ok = True
         else:
-            enclosing = [re.search(r"fun\s+(\w+)", l).group(1)
-                         for l in c.repo.files[rel][:n] if re.search(r"\bfun\s+\w+", l)]
-            ok = bool(enclosing) and c.repo.has(rf"\b{enclosing[-1]}\(", files={arel})
+            ok = c.repo.has(rf"(?<!fun )\b{enclosing[-1]}\(", files={arel})
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
@@ -413,7 +420,8 @@ def c_and03(c: Ctx):
     shows = c.repo.grep(r"showConsentFlow\(", SOURCE)
     if not shows:
         c.absent("AND-03", "showConsentFlow", r"AxeptioSDK\.initialize")
-    elif not c.repo.has(r"consentStatusFlow", SOURCE) or not c.repo.has(r"repeatOnLifecycle", SOURCE):
+    elif not any(c.repo.has(r"consentStatusFlow", files={h[0]}) and c.repo.has(r"repeatOnLifecycle", files={h[0]})
+                 for h in shows):
         c.emit("AND-03", "finding", shows[:1])
     else:
         c.emit("AND-03", "pass")
@@ -447,6 +455,9 @@ def c_clear(cid):
     return run
 
 
+GCM_KEYS = ("analytics_storage", "ad_storage", "ad_user_data", "ad_personalization_signals")
+
+
 def c_gcm(cid, plat):
     def run(c: Ctx):
         if "brands" not in c.flows:
@@ -459,11 +470,12 @@ def c_gcm(cid, plat):
             return
         forwards = c.repo.has(r"setConsent\(", SOURCE) and c.repo.has(r"onGoogleConsentModeUpdate", SOURCE)
         if plat == "android":
-            defaults = c.repo.has(r"google_analytics_default_allow_analytics_storage\"\s+android:value=\"false\"", {".xml"})
+            defaults = all(c.repo.has(rf"google_analytics_default_allow_{k}\"\s+android:value=\"false\"", {".xml"})
+                           for k in GCM_KEYS)
             anchor = (r"onGoogleConsentModeUpdate", r"AxeptioSDK\.initialize")
         else:
-            defaults = any(re.search(r"GOOGLE_ANALYTICS_DEFAULT_ALLOW_ANALYTICS_STORAGE</key>\s*<false/>", c.repo.text(r))
-                           for r in c.repo.files if r.endswith(".plist"))
+            plist = "\n".join(c.repo.text(r) for r in c.repo.files if r.endswith(".plist"))
+            defaults = all(re.search(rf"GOOGLE_ANALYTICS_DEFAULT_ALLOW_{k.upper()}</key>\s*<false/>", plist) for k in GCM_KEYS)
             anchor = (r"onGoogleConsentModeUpdate", r"Axeptio\.shared\.initialize")
         if forwards and defaults:
             c.emit(cid, "pass")
@@ -552,14 +564,16 @@ def c_ios03(c: Ctx):
 
 def c_ios05(c: Ctx):
     plists = [r for r in c.repo.files if r.endswith("Info.plist")]
-    keys = "\n".join(c.repo.text(r) for r in c.repo.files if r.endswith((".plist", ".pbxproj")))
+    plist_text = "\n".join(c.repo.text(r) for r in plists)
+    settings = "\n".join(c.repo.text(r) for r in c.repo.files if r.endswith(".pbxproj"))
     need = ["NSUserTrackingUsageDescription"]
-    inits = "\n".join(h[2] for h in c.repo.grep(r"Axeptio\.shared\.initialize\(", {".swift"}))
+    inits = "\n".join("\n".join(c.repo.files[rel][n - 1:n + 8])
+                      for rel, n, _ in c.repo.grep(r"Axeptio\.shared\.initialize\(", {".swift"}))
     if ".camera" in inits:
         need.append("NSCameraUsageDescription")
     if ".microphone" in inits:
         need.append("NSMicrophoneUsageDescription")
-    missing = [k for k in need if k not in keys]
+    missing = [k for k in need if f"<key>{k}</key>" not in plist_text and f"INFOPLIST_KEY_{k}" not in settings]
     if not missing:
         c.emit("IOS-05", "pass")
     elif plists:
