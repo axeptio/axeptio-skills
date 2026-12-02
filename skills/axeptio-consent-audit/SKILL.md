@@ -68,7 +68,7 @@ Use `references/report-template.md`:
 
 - one section per category, as a table keyed by finding ID;
 - a progress row appended for this run;
-- the statuses NEW / OPEN / FIXED / REOPENED / ACCEPTED.
+- the statuses NEW / OPEN / FIXED / REOPENED / RETIRED / ACCEPTED.
 
 Escape `|` in table cells as `\|`.
 
@@ -78,7 +78,7 @@ Print only:
 
 - the report path;
 - the per-severity counts of open findings;
-- the IDs that are NEW, FIXED or REOPENED in this run;
+- the IDs that are NEW, FIXED, REOPENED or RETIRED in this run;
 - the 3 highest-severity open findings (ties: catalogue order), each with its guide link;
 - on the first run, a reminder to commit the report.
 

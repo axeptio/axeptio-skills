@@ -57,6 +57,7 @@ Upcoming behaviour change (not a defect): from the release after 1.4.1, a Brands
 
 ## Guide gaps (not checkable yet)
 
-| ID    | Topic                                                                                  |
-| ----- | -------------------------------------------------------------------------------------- |
-| GG-01 | When a TCF consent should carry `accept: true`, and what goes in `preferences.vendors` |
+| ID    | Topic                                                                                                                           |
+| ----- | ------------------------------------------------------------------------------------------------------------------------------- |
+| GG-03 | Google Consent Mode on the consent POST: the guide says to send all 7 signals; the native SDKs send 4. Pending a guide decision |
+| GG-01 | When a TCF consent should carry `accept: true`, and what goes in `preferences.vendors`                                          |

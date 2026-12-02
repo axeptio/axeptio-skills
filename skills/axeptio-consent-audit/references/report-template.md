@@ -11,17 +11,21 @@ Always write `axeptio-consent-audit.md` at the root of the audited repository, u
 3. Match each hit to an old row by fingerprint. A finding that moves to another file counts as FIXED in the old file and NEW in the new one.
 4. Set the status of each row:
 
-| Before         | Now found | New status                                  |
-| -------------- | --------- | ------------------------------------------- |
-| (none)         | yes       | `NEW` (new ID: `<CHECK-ID>-<next n>`)       |
-| `NEW` / `OPEN` | yes       | `OPEN`                                      |
-| `NEW` / `OPEN` | no        | `FIXED` (keep row, set `Last seen` = today) |
-| `FIXED`        | yes       | `REOPENED`                                  |
-| `REOPENED`     | yes / no  | `OPEN` / `FIXED`                            |
-| `ACCEPTED`     | yes / no  | `ACCEPTED` (kept) / `FIXED`                 |
+| Before         | Now found          | New status                                               |
+| -------------- | ------------------ | -------------------------------------------------------- |
+| (none)         | yes                | `NEW` (new ID: `<CHECK-ID>-<next n>`)                    |
+| `NEW` / `OPEN` | yes                | `OPEN`                                                   |
+| `NEW` / `OPEN` | no, code changed   | `FIXED` (keep row and last-known Location)               |
+| `NEW` / `OPEN` | no, code unchanged | `RETIRED` (the check or its scope changed, not the code) |
+| `FIXED`        | yes                | `REOPENED`                                               |
+| `REOPENED`     | yes / no           | `OPEN` / `FIXED`                                         |
+| `ACCEPTED`     | yes / no           | `ACCEPTED` (status cell kept) / `FIXED`                  |
 
-5. Never reuse or renumber an ID. Never delete a row. Refresh `Location` and `Evidence` with the current lines.
-6. Append one row to **Progress**. It counts open findings: `NEW`, `OPEN` and `REOPENED`; `ACCEPTED`, `FIXED` and INFO are not counted. Keep the ticks in **Manual verification**.
+5. Never reuse or renumber an ID. Never delete a row. For every row still found, `ACCEPTED` included, refresh `Location` and `Evidence`, and set `Last seen` to today. A `FIXED` or `RETIRED` row keeps its last-known values. Also refresh every other line reference in the report: header evidence, known issues and evidence text.
+   - To tell `FIXED` from `RETIRED`, check whether the evidence lines still exist unchanged in the code (`git diff <previous commit> -- <file>`).
+6. Append one row to **Progress**. It counts open findings: `NEW`, `OPEN` and `REOPENED`; `ACCEPTED`, `FIXED`, `RETIRED` and INFO are not counted. The `Fixed` column counts only `FIXED`.
+   - **Manual verification:** add the new items, keep the ticked ones, and remove an unticked item only when its check no longer applies.
+   - Rebuild **Not applicable**, **Guide gaps**, **Known issues** and **Info** on every run.
 7. In chat, print the summary of SKILL.md §6.
 
 Only a human sets `ACCEPTED`, by editing the row's status and adding a reason. Keep it as written.
@@ -45,9 +49,9 @@ Check `GET /mobile/changelog` for changes after this run.
 
 ## Progress
 
-| Run date   | Commit  | BLOCKER | HIGH | MEDIUM | LOW | Fixed | New | Reopened |
-| ---------- | ------- | ------- | ---- | ------ | --- | ----- | --- | -------- |
-| 2026-12-02 | abc1234 | 1       | 4    | 6      | 2   | 0     | 13  | 0        |
+| Run date   | Commit  | BLOCKER | HIGH | MEDIUM | LOW | Fixed | New | Reopened | Retired |
+| ---------- | ------- | ------- | ---- | ------ | --- | ----- | --- | -------- | ------- |
+| 2026-12-02 | abc1234 | 1       | 4    | 6      | 2   | 0     | 13  | 0        | 0       |
 
 ## Versions
 
