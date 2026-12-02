@@ -1,0 +1,13 @@
+{
+ "guide_commit": "330e460",
+ "sections": [
+  "native-android#versions", "native-android#requirements", "native-android#install", "native-android#initialise",
+  "native-android#show-consent", "native-android#read-and-share-consent", "native-android#events",
+  "native-android#server-side-events", "native-android#google-consent-mode-v2", "native-android#accessibility",
+  "native-android#reference", "native-android#troubleshooting",
+  "native-ios#versions", "native-ios#requirements", "native-ios#install", "native-ios#initialise",
+  "native-ios#show-consent", "native-ios#read-and-share-consent", "native-ios#events", "native-ios#att-and-analytics",
+  "native-ios#server-side-events", "native-ios#google-consent-mode-v2", "native-ios#accessibility",
+  "native-ios#reference", "native-ios#troubleshooting"
+ ]
+}

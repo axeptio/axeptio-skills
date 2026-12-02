@@ -1,0 +1,150 @@
+import io
+import json
+import pathlib
+import tempfile
+import unittest
+from contextlib import redirect_stdout
+
+from _paths import FIXTURES
+
+import audit
+import report
+
+META = {"platforms": ["android"], "flows": ["brands"], "sdk_versions": {"android": "1.4.1"},
+        "evidence": {"android": "app/build.gradle.kts:3"}, "latest": {"android": "1.4.1"}, "guide_commit": "330e460"}
+
+
+def res(cid, outcome="finding", file="a.kt", lines=(3,), evidence="x = 1", sev="HIGH", definition="d1", reason=None):
+    return {"id": cid, "outcome": outcome, "file": file if outcome == "finding" else None,
+            "lines": list(lines) if outcome == "finding" else [], "evidence": evidence if outcome == "finding" else "",
+            "reason": reason, "severity": sev, "check": f"check {cid}", "expected": f"expected {cid}",
+            "guide": "[g](https://github.com/axeptio/headless-cmp-client/blob/master/docs/x.md#y)",
+            "category": "Authentication" if cid.startswith("AUTH") else "Platform: Android SDK", "def": definition}
+
+
+def doc(*results):
+    return {"meta": META, "results": list(results)}
+
+
+def rows(text):
+    out = {}
+    for row in report.parse_rows(text):
+        out[row["fp"]] = row
+    return out
+
+
+class ReportTest(unittest.TestCase):
+    def run_twice(self, first, second, edit=None):
+        t1 = report.render(doc(*first), None, "2026-12-01", "aaa1111", "demo")
+        if edit:
+            t1 = edit(t1)
+        t2 = report.render(doc(*second), t1, "2026-12-02", "bbb2222", "demo")
+        return t1, t2
+
+    def test_first_run_is_new(self):
+        text = report.render(doc(res("AUTH-02"), res("AND-02", file="b.kt")), None, "2026-12-01", "aaa1111", "demo")
+        r = rows(text)
+        self.assertEqual(r["AUTH-02:a.kt"]["status"], "NEW")
+        self.assertEqual(r["AUTH-02:a.kt"]["fid"], "AUTH-02-1")
+        self.assertIn("## Progress", text)
+        self.assertIn("| 2026-12-01 | aaa1111 | 0       | 2    | 0      | 0   | 0     | 2   | 0        | 0       |", text)
+
+    def test_still_found_is_open_with_refreshed_lines(self):
+        _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", lines=(8, 9))])
+        r = rows(t2)["AUTH-02:a.kt"]
+        self.assertEqual((r["status"], r["first"], r["last"], r["location"]), ("OPEN", "2026-12-01", "2026-12-02", "a.kt:8, 9"))
+
+    def test_gone_with_same_definition_is_fixed(self):
+        _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", outcome="pass")])
+        r = rows(t2)["AUTH-02:a.kt"]
+        self.assertEqual((r["status"], r["last"], r["location"]), ("FIXED", "2026-12-01", "a.kt:3"))
+
+    def test_gone_with_changed_definition_is_retired(self):
+        _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", outcome="pass", definition="d2")])
+        self.assertEqual(rows(t2)["AUTH-02:a.kt"]["status"], "RETIRED")
+
+    def test_gone_because_now_not_applicable_is_retired(self):
+        _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", outcome="na", reason="flow-tcf")])
+        self.assertEqual(rows(t2)["AUTH-02:a.kt"]["status"], "RETIRED")
+
+    def test_check_no_longer_run_is_retired(self):
+        _, t2 = self.run_twice([res("AUTH-02")], [res("AND-02", outcome="pass")])
+        self.assertEqual(rows(t2)["AUTH-02:a.kt"]["status"], "RETIRED")
+
+    def test_fixed_then_found_is_reopened_then_open(self):
+        t1 = report.render(doc(res("AUTH-02")), None, "2026-12-01", "a", "demo")
+        t2 = report.render(doc(res("AUTH-02", outcome="pass")), t1, "2026-12-02", "b", "demo")
+        t3 = report.render(doc(res("AUTH-02")), t2, "2026-12-03", "c", "demo")
+        t4 = report.render(doc(res("AUTH-02")), t3, "2026-12-04", "d", "demo")
+        self.assertEqual(rows(t3)["AUTH-02:a.kt"]["status"], "REOPENED")
+        self.assertEqual(rows(t4)["AUTH-02:a.kt"]["status"], "OPEN")
+        self.assertEqual(rows(t4)["AUTH-02:a.kt"]["fid"], "AUTH-02-1")
+
+    def test_accepted_is_kept_and_counted_out(self):
+        accept = lambda t: t.replace("| NEW |", "| ACCEPTED: vendor SDK absent |", 1)
+        _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", lines=(5,))], edit=accept)
+        r = rows(t2)["AUTH-02:a.kt"]
+        self.assertEqual((r["status"], r["location"]), ("ACCEPTED: vendor SDK absent", "a.kt:5"))
+        self.assertIn("| 2026-12-02 | bbb2222 | 0       | 0    | 0      | 0   | 0     | 0   | 0        | 0       |", t2)
+        _, t3 = self.run_twice([res("AUTH-02")], [res("AUTH-02", outcome="pass")], edit=accept)
+        self.assertEqual(rows(t3)["AUTH-02:a.kt"]["status"], "FIXED")
+
+    def test_new_file_gets_next_number(self):
+        _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02"), res("AUTH-02", file="z.kt")])
+        self.assertEqual(rows(t2)["AUTH-02:z.kt"]["fid"], "AUTH-02-2")
+
+    def test_progress_rows_accumulate(self):
+        _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", outcome="pass")])
+        self.assertIn("| 2026-12-01 | aaa1111 |", t2)
+        self.assertIn("| 2026-12-02 | bbb2222 | 0       | 0    | 0      | 0   | 1     | 0   | 0        | 0       |", t2)
+
+    def test_manual_ticks_are_kept(self):
+        tick = lambda t: t.replace("- [ ] FLOW-06", "- [x] FLOW-06", 1)
+        first = [res("FLOW-06", outcome="manual")]
+        t1, t2 = self.run_twice(first, first, edit=tick)
+        self.assertIn("- [x] FLOW-06", t2)
+        self.assertNotIn("- [ ] FLOW-06", t2)
+
+    def test_na_and_info_sections(self):
+        text = report.render(doc(res("AND-08", outcome="na", reason="flow-brands"), res("VER-06", outcome="info")),
+                             None, "2026-12-01", "a", "demo")
+        self.assertIn("| AND-08 | flow-brands |", text)
+        self.assertIn("## Info", text)
+        self.assertIn("VER-06", text.split("## Info", 1)[1])
+
+    def test_pipes_are_escaped(self):
+        text = report.render(doc(res("AUTH-02", evidence="a || b")), None, "2026-12-01", "a", "demo")
+        self.assertIn("a \\|\\| b", text)
+        self.assertEqual(rows(text)["AUTH-02:a.kt"]["evidence"], "`a \\|\\| b`")
+
+    def test_empty_category_says_no_findings(self):
+        text = report.render(doc(res("AUTH-02", outcome="pass")), None, "2026-12-01", "a", "demo")
+        self.assertIn("## Authentication\n\nNo findings.", text)
+
+    def test_end_to_end_on_fixture(self):
+        scan = audit.scan(FIXTURES / "android-violating", {"android": "1.4.1"})
+        text = report.render(scan, None, "2026-12-01", "a", "demo")
+        self.assertNotIn("DEMO-BEARER", text)
+        again = report.render(scan, text, "2026-12-02", "b", "demo")
+        self.assertTrue(all(r["status"] == "OPEN" for r in rows(again).values()))
+
+    def test_cli_writes_file(self):
+        with tempfile.TemporaryDirectory() as d:
+            src = pathlib.Path(d) / "r.json"
+            out = pathlib.Path(d) / "axeptio-consent-audit.md"
+            src.write_text(json.dumps(doc(res("AUTH-02"))))
+            buf = io.StringIO()
+            with redirect_stdout(buf):
+                code = report.main(["--results", str(src), "--out", str(out), "--date", "2026-12-01", "--commit", "a", "--repo", "demo"])
+            self.assertEqual(code, 0)
+            self.assertIn("AUTH-02-1", out.read_text())
+            summary = json.loads(buf.getvalue())
+            self.assertEqual(summary["open"], {"BLOCKER": 0, "HIGH": 1, "MEDIUM": 0, "LOW": 0})
+            self.assertEqual(summary["new"], ["AUTH-02-1"])
+            with redirect_stdout(io.StringIO()):
+                report.main(["--results", str(src), "--out", str(out), "--date", "2026-12-02", "--commit", "b", "--repo", "demo"])
+            self.assertIn("| OPEN |", out.read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,7 @@
+[versions]
+kotlin = "2.2.0"
+axeptio = "1.4.1"
+
+[libraries]
+axeptio-sdk = { module = "io.axeptio:sdk", version.ref = "axeptio" }
+firebase-analytics = { module = "com.google.firebase:firebase-analytics", version = "22.1.0" }

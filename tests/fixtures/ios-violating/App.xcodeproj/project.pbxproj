@@ -1,0 +1,6 @@
+// !$*UTF8*$!
+{
+	objects = {
+		1A /* Debug */ = { buildSettings = { IPHONEOS_DEPLOYMENT_TARGET = 15.0; }; };
+	};
+}
