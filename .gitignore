@@ -1,2 +1,6 @@
 .worktrees/
 .DS_Store
+.coverage
+coverage.json
+.guide/
+__pycache__/

@@ -51,7 +51,7 @@
    "severity": "INFO",
    "check": "SDK version in the affected range of an entry in [known-issues.md](./known-issues.md)",
    "expected": "Not a finding: list the known issue and its fix version under **Known issues**",
-   "guide": "—"
+   "guide": "[native-ios#versions](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#versions) · [native-android#versions](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#versions)"
   },
   {
    "id": "AUTH-02",

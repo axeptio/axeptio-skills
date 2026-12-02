@@ -18,7 +18,7 @@ description: Audit an app's existing Axeptio consent integration (iOS or Android
 
 ## 1. Load the previous report
 
-If `axeptio-consent-audit.md` exists (or the path the user gave), read it and follow the re-run rules in `references/report-template.md`.
+If `axeptio-consent-audit.md` exists (or the path the user gave), keep it: `report.py` reads it and applies the re-run rules of `references/report-template.md`.
 
 ## 2. Detect what to audit
 
@@ -40,41 +40,53 @@ If `axeptio-consent-audit.md` exists (or the path the user gave), read it and fo
 
 "Calling the API" also means a base URL holding the host or `/mobile`, with relative paths such as `${apiBase}/consents/...`. Record one evidence `file:line` per detection; the header has one line per detection. Several integrations in one repository: audit each and give them separate sections.
 
-## 3. Check versions
+## 3. Native SDK apps: run the scripts
 
-Run `references/versions.md` first. Resolve the latest SDK and API versions live. If the skill is behind, write the stale-skill warning in the header.
+For an iOS or Android SDK app, every SDK-track check (versions, authentication, events, storage, accessibility, the platform overlay and WebView) runs in `scripts/audit.py`. Do not apply those checks yourself, and do not change an outcome the script gives.
 
-## 4. Run the checks
+Python 3.12 or later is required (stock macOS ships 3.9: use a Homebrew or pyenv Python). Resolve the scripts directory: `$CLAUDE_PLUGIN_ROOT/skills/axeptio-consent-audit/scripts` when that variable is set, otherwise the `scripts/` folder next to this file. Stop if neither exists.
 
-Run `references/core.md`, keeping only the rows whose `Applies` and `Flow` columns match. Then run the overlay or overlays.
+```bash
+S="${CLAUDE_PLUGIN_ROOT:+$CLAUDE_PLUGIN_ROOT/skills/axeptio-consent-audit/scripts}"
+S="${S:-<directory of this SKILL.md>/scripts}"
+A=$(gh release list -R axeptio/native-android-sdk --exclude-pre-releases -L 1 --json tagName -q '.[0].tagName')
+I=$(gh release list -R axeptio/native-ios-sdk --exclude-pre-releases -L 1 --json tagName -q '.[0].tagName')
+R=$(mktemp)
+python3 "$S/audit.py" <repo> --latest-android "$A" --latest-ios "$I" > "$R"
+```
 
-For each check, read the code named in `Look for`, follow the call sites, and record one outcome:
+- Without `gh`, read `tag_name` from `https://api.github.com/repos/axeptio/native-<ios|android>-sdk/releases/latest`. Offline, omit the flags: VER-01 becomes a manual item.
+- Exit code 2 means no native SDK: go to §4.
+- Each result has an `outcome`: `finding`, `pass`, `na` (with `reason`), `manual` or `info`. Evidence is already masked.
+- `VER-06` is `info`: add the matching entries of `references/known-issues.md` (SDK version in the affected range) to `notes.json` as `known_issues`.
+- Also check the API changelog and the guide head (`references/versions.md` § Skill freshness) and put any stale-skill warning in `notes.json` as a `header` line.
 
-- **finding:** **one row per check per file**. `Location` lists every line, e.g. `App.js:175, 270, 308`. Evidence is the first occurrence (up to 2 lines, masked).
-  - When a check finds something *missing* (no `429` handling, no timeout), anchor it at the most relevant call site and start the evidence with `(absent)`.
-- **pass:** do not list it. Rows removed by the `Applies` / `Flow` filter are not listed either.
-- **N/A:** a one-word reason. Use these where they fit, or coin one: `sdk-handles`, `no-sdk`, `flow-brands`, `flow-tcf`, `no-webview`, `no-events`, `no-vendor-sdk`, `no-google-sdk`, `no-sign-out`, `not-rn`.
-- **manual:** a checklist item with its guide link. Use it for anything that needs runtime behaviour, visuals, or code outside the repository (a web page, a backend).
+## 4. Headless apps: apply the catalogue
 
-**Overlaps:** an overlay row marked `Refines <ID>` and its core check describe the same defect. If both fire on the same file, write one row per refined core ID that fired, each with the higher severity and both guide links. Do not add a separate overlay row.
+For a headless integration (native UI, React Native, Flutter, Unity, other), apply `references/versions.md` (VER-04, VER-05), `references/core.md` and the overlay. These tracks are not scripted yet. Record each outcome as a JSON result with the same fields the script emits (`id`, `outcome`, `file`, `lines`, `evidence`, `reason`, `severity`, `check`, `expected`, `guide`, `category`, `def`), with `def` set to `prose-1`, and append them to the results file.
 
-**Severity:** it comes from the catalogue. Do not change it, except where a row states a condition. Rows with severity INFO go only under **Info** and are not counted.
+Keep only the rows whose `Applies` and `Flow` columns match. For each check, read the code named in `Look for` and follow the call sites:
 
-**Known issues:** list a known issue when its `Applies when` matches the app. For the SDK tables, the app's SDK version must be in the affected range.
+- **finding:** **one result per check per file**, with every line in `lines`. Evidence is the first occurrence (up to 2 lines, masked). For a missing behaviour, anchor it at the most relevant call site and start the evidence with `(absent)`.
+- **na:** a one-word reason: `sdk-handles`, `no-sdk`, `flow-brands`, `flow-tcf`, `no-webview`, `no-events`, `no-vendor-sdk`, `no-google-sdk`, `no-sign-out`, `not-rn`, or a new one.
+- **manual:** anything that needs runtime behaviour, visuals, or code outside the repository.
+- **Overlaps:** an overlay row marked `Refines <ID>` and its core check describe the same defect. If both fire on the same file, emit one result per refined core ID, with the higher severity and both guide links.
+- **Severity** comes from the catalogue, except where a row states a condition. INFO rows go to **Info** and are not counted.
 
 ## 5. Write the report
 
-Use `references/report-template.md`:
+Always write the report with the script, never by hand. It owns IDs, statuses and the Progress table (`references/report-template.md`).
 
-- one section per category, as a table keyed by finding ID;
-- a progress row appended for this run;
-- the statuses NEW / OPEN / FIXED / REOPENED / RETIRED / ACCEPTED.
+```bash
+python3 "$S/report.py" --results "$R" --out <repo>/axeptio-consent-audit.md \
+  --date "$(date +%F)" --commit "$(git -C <repo> rev-parse --short HEAD)" --repo <name> [--notes notes.json]
+```
 
-Escape `|` in table cells as `\|`.
+`notes.json` holds `header` lines, `guide_gaps` (from `references/known-issues.md`) and `known_issues` (`id`, `applies`, `status`). A human sets `ACCEPTED: <reason>` in a row's status cell; the script keeps it.
 
 ## 6. Summarise in chat
 
-Print only:
+Print only, from the JSON summary `report.py` prints:
 
 - the report path;
 - the per-severity counts of open findings;

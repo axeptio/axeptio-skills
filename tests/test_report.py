@@ -1,4 +1,5 @@
 import io
+import re
 import json
 import pathlib
 import tempfile
@@ -81,7 +82,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(rows(t4)["AUTH-02:a.kt"]["fid"], "AUTH-02-1")
 
     def test_accepted_is_kept_and_counted_out(self):
-        accept = lambda t: t.replace("| NEW |", "| ACCEPTED: vendor SDK absent |", 1)
+        accept = lambda t: re.sub(r"\| NEW +\|", "| ACCEPTED: vendor SDK absent |", t, count=1)
         _, t2 = self.run_twice([res("AUTH-02")], [res("AUTH-02", lines=(5,))], edit=accept)
         r = rows(t2)["AUTH-02:a.kt"]
         self.assertEqual((r["status"], r["location"]), ("ACCEPTED: vendor SDK absent", "a.kt:5"))
@@ -143,7 +144,7 @@ class ReportTest(unittest.TestCase):
             self.assertEqual(summary["new"], ["AUTH-02-1"])
             with redirect_stdout(io.StringIO()):
                 report.main(["--results", str(src), "--out", str(out), "--date", "2026-12-02", "--commit", "b", "--repo", "demo"])
-            self.assertIn("| OPEN |", out.read_text())
+            self.assertEqual(rows(out.read_text())["AUTH-02:a.kt"]["status"], "OPEN")
 
 
 if __name__ == "__main__":

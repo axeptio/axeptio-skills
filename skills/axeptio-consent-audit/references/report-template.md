@@ -6,6 +6,8 @@ Always write `axeptio-consent-audit.md` at the root of the audited repository, u
 
 ## Re-run algorithm
 
+`scripts/report.py` implements this algorithm; `tests/test_report.py` covers each transition.
+
 1. If the file exists, read it first. Load every finding row with its fingerprint, status, `First seen` and any `ACCEPTED` reason, plus the ticked manual items.
 2. Run all applicable checks. A finding is **one row per check per file** (SKILL.md §4). Its fingerprint is `<CHECK-ID>:<file path>` (a `:`, so the table cell holds no pipe), with no line number and no evidence, so edits and moved lines keep the ID.
 3. Match each hit to an old row by fingerprint. A finding that moves to another file counts as FIXED in the old file and NEW in the new one.
@@ -22,7 +24,7 @@ Always write `axeptio-consent-audit.md` at the root of the audited repository, u
 | `ACCEPTED`     | yes / no           | `ACCEPTED` (status cell kept) / `FIXED`                  |
 
 5. Never reuse or renumber an ID. Never delete a row. For every row still found, `ACCEPTED` included, refresh `Location` and `Evidence`, and set `Last seen` to today. A `FIXED` or `RETIRED` row keeps its last-known values. Also refresh every other line reference in the report: header evidence, known issues and evidence text.
-   - To tell `FIXED` from `RETIRED`, check whether the evidence lines still exist unchanged in the code (`git diff <previous commit> -- <file>`).
+   - `FIXED` vs `RETIRED`: each row stores its check's definition hash (`def:` in the fingerprint comment). A row is `RETIRED` when its check no longer runs, is now N/A, or has a different hash; otherwise `FIXED`.
 6. Append one row to **Progress**. It counts open findings: `NEW`, `OPEN` and `REOPENED`; `ACCEPTED`, `FIXED`, `RETIRED` and INFO are not counted. The `Fixed` column counts only `FIXED`.
    - **Manual verification:** add the new items, keep the ticked ones, and remove an unticked item only when its check no longer applies.
    - Rebuild **Not applicable**, **Guide gaps**, **Known issues** and **Info** on every run.
@@ -99,4 +101,4 @@ Check `GET /mobile/changelog` for changes after this run.
 ## Info
 ````
 
-Put each row's fingerprint as an HTML comment at the end of its `Finding ID` cell, for example `AUTH-01-1 <!-- fp: AUTH-01:App.js -->`. For each category in the tracks that ran, write `No findings.` when it has none. Omit categories that are out of scope, for example TCF in a Brands app. For a missing behaviour, start the evidence with `(absent)` and anchor it at the most relevant call site.
+Put each row's fingerprint as an HTML comment at the end of its `Finding ID` cell, for example `AUTH-01-1 <!-- fp: AUTH-01:App.js def:1a2b3c4d -->`. For each category in the tracks that ran, write `No findings.` when it has none. Omit categories that are out of scope, for example TCF in a Brands app. For a missing behaviour, start the evidence with `(absent)` and anchor it at the most relevant call site.

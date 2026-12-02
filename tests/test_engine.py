@@ -138,6 +138,22 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual(ver["severity"], "MEDIUM")
         self.assertEqual(off["VER-01"], "manual")
 
+    def test_ios_toolchain_below_minimum(self):
+        got = self.scan({
+            "Package.swift": '// swift-tools-version:5.7\nlet p = Package(platforms: [.iOS(.v16)], dependencies: [.package(url: "https://github.com/axeptio/native-ios-sdk.git", from: "1.4.1")])\n',
+            "Sources/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-03"], "finding:Package.swift")
+        self.assertEqual(got["VER-01"], "pass")
+
+    def test_ios_branch_requirement_is_floating(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk",\n"state":{"branch":"master","revision":"abc"}}]}',
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-02"], "finding:Package.resolved")
+        self.assertEqual(got["VER-01"], "manual")
+
     def test_version_compare(self):
         self.assertEqual(audit.parse_version("v1.4.1"), (1, 4, 1))
         self.assertEqual(audit.parse_version("1.4"), (1, 4, 0))
