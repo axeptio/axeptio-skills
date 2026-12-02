@@ -74,14 +74,20 @@ Each step names what to build and links to the guide section that holds the deta
 3. Match the production store, the `cookies` collection and the page's `configId` — [webview-consent-sharing#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#requirements).
 4. In the web page, listen through `window._axcb` — [webview-consent-sharing#listening-for-consent-inside-the-web-page](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#listening-for-consent-inside-the-web-page).
 
+## Brands rules from the guide
+
+Apply these; they match the web widget and the native SDKs.
+
+- `accept`: `true` only when every counted choice is on. Counted = every vendor except `info` step vendors, plus the 4 Google signals when the block is sent. A partial choice is `false` — [screens#buttons-and-what-they-send](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#buttons-and-what-they-send), [consent-model#accept](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-model.md#accept).
+- Read-only steps: `info` vendors always `true` (Reject all included) and not counted; `partners` vendors `true` only on Accept all. No switch and no "always on" label — [screens#purpose-steps-layout-and-read-only-steps](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#purpose-steps-layout-and-read-only-steps).
+- Google Consent Mode: inside `preferences`, `version: 2` and exactly `analytics_storage`, `ad_storage`, `ad_user_data`, `ad_personalization`, from the Consent Mode step switches, untouched = `denied`. Send the block only when `googleConsentMode.display` is `true`; never the other 3 signals, never derived from categories. `position: "last"` puts the step last, anything else right after the welcome screen — [screens#google-consent-mode-step](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#google-consent-mode-step), [consent-model#google-consent-mode-v2](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-model.md#google-consent-mode-v2).
+- Buttons and welcome settings: labels on each `configurations[]` entry's `buttons`, with a local fallback; `dismiss` labels Reject all; Continue without consent sends the Reject all consent. Absent settings take the back-office defaults (`allowOptOut`, `sameWeightForAcceptAndRejectButtons`, `showPurposes` `true`; `showContinueWithoutConsent` `false`; `discardConsentPosition` `top`; `discardConsentExpiration` `session`) — [screens#labels-images-and-layout](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#labels-images-and-layout).
+- After Continue without consent, ask again per `discardConsentExpiration` — [consent-workflow#when-to-ask-again](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#when-to-ask-again).
+
 ## Guide gaps (decide, then report in the summary)
 
 The guide does not yet define these. Make the choice the user approves, and list it under **guide gaps** in your summary:
 
 - TCF: when `accept` is `true`, and what goes in `preferences.vendors`.
-- Brands read-only (info) step vendors: the web widget records them as `true` on **every** completion — Accept all, Reject all, Save my choices, continue without consent — and leaves them out of the `accept` computation, so a refusal stays `accept: false`. The guide's Reject all row says every vendor `false`; use the widget rule by default and report the difference. Vendors on steps with switches are not forced: Reject all sends `false`, Accept all `true`.
-- Google Consent Mode: the widget sets only the 4 signals of its Consent Mode step (`ad_storage`, `ad_user_data`, `ad_personalization`, `analytics_storage`), each from its own toggle, untouched = `denied`. Whether to also send the other 3 is guide gap GG-03. `googleConsentMode.position: "last"` puts the step last; any other value puts it right after the welcome screen.
 - `hiddenVendors`: the guide says to ask Axeptio.
-- `buttons` labels: they sit on each `configurations[]` entry of `GET /mobile/configurations/{projectId}`, and empty labels are omitted. The widget uses `dismiss` for Reject all (a full reject: info-step vendors still `true`, all Consent Mode signals `denied`); keep a local fallback label.
-- Essential vendors: follow [screens](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#purpose-steps-layout-and-read-only-steps) — no switch, no "always active" label. The accessibility page is being aligned with it.
 - No vendor SDK, no Google SDK or no sign-out in the app: leave one clearly named hook, for example `applyConsent()` or `clearConsent()`, and list it as a placeholder.

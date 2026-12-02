@@ -1,5 +1,5 @@
 {
- "guide_commit": "330e460",
+ "guide_commit": "669847d",
  "sections": [
   "native-android#versions", "native-android#requirements", "native-android#install", "native-android#initialise",
   "native-android#show-consent", "native-android#read-and-share-consent", "native-android#events",
