@@ -1,0 +1,472 @@
+import io
+import json
+import pathlib
+import subprocess
+import tempfile
+import unittest
+from contextlib import redirect_stderr, redirect_stdout
+
+from _paths import EXPECTED, FIXTURES
+
+import audit
+
+LATEST = {"android": "1.4.1", "ios": "1.4.1"}
+FAKE = "FAKE-DEMO-BEARER-not-a-real-one"
+
+
+def outcomes(result):
+    seen = {}
+    for r in result["results"]:
+        if r["outcome"] == "finding":
+            value = f"finding:{r['file']}"
+        elif r["outcome"] == "na":
+            value = f"na:{r['reason']}"
+        else:
+            value = r["outcome"]
+        seen.setdefault(r["id"], []).append(value)
+    return {k: sorted(v) if len(v) > 1 else v[0] for k, v in seen.items()}
+
+
+def write(root, files):
+    for rel, text in files.items():
+        p = pathlib.Path(root) / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+
+
+class FixtureTest(unittest.TestCase):
+    def test_fixtures_match_expected(self):
+        for exp in sorted(EXPECTED.glob("*.json")):
+            with self.subTest(fixture=exp.stem):
+                got = outcomes(audit.scan(FIXTURES / exp.stem, LATEST))
+                self.assertEqual(got, json.loads(exp.read_text()))
+
+    def test_scan_is_deterministic(self):
+        for fx in ("android-violating", "ios-violating"):
+            a = json.dumps(audit.scan(FIXTURES / fx, LATEST), sort_keys=True)
+            b = json.dumps(audit.scan(FIXTURES / fx, LATEST), sort_keys=True)
+            self.assertEqual(a, b)
+
+    def test_token_never_in_output(self):
+        for fx in ("android-violating", "ios-violating"):
+            text = json.dumps(audit.scan(FIXTURES / fx, LATEST))
+            self.assertNotIn(FAKE, text)
+            self.assertNotIn("DEMO-BEARER", text)
+
+    def test_findings_carry_lines_and_catalogue_fields(self):
+        res = audit.scan(FIXTURES / "android-violating", LATEST)
+        for r in res["results"]:
+            if r["outcome"] == "finding":
+                self.assertTrue(r["lines"], r["id"])
+                self.assertTrue(all(isinstance(n, int) and n > 0 for n in r["lines"]))
+                for key in ("severity", "check", "expected", "guide", "category", "def"):
+                    self.assertTrue(r[key], (r["id"], key))
+
+    def test_detection_meta(self):
+        res = audit.scan(FIXTURES / "ios-compliant", LATEST)
+        self.assertEqual(res["meta"]["platforms"], ["ios"])
+        self.assertEqual(res["meta"]["flows"], ["brands"])
+        self.assertEqual(res["meta"]["sdk_versions"], {"ios": "1.4.1"})
+        self.assertTrue(res["meta"]["evidence"]["ios"])
+
+
+class SnippetTest(unittest.TestCase):
+    def scan(self, files, latest=LATEST):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, files)
+            return outcomes(audit.scan(d, latest))
+
+    def test_no_sdk_raises(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {"main.py": "print('hi')\n"})
+            with self.assertRaises(audit.NoSdkError):
+                audit.scan(d, LATEST)
+
+    def test_tcf_flow_makes_tc_string_checks_manual(self):
+        got = self.scan({
+            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nval s = AxeptioService.Publisher\nAxeptioSDK.getTcfTcString { }\n",
+        })
+        self.assertEqual(got["AND-08"], "manual")
+        self.assertEqual(got["AND-07"], "na:flow-tcf")
+
+    def test_ios_tcf_and_no_firebase(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App/A.swift": "import AxeptioSDK\nlet c = LocalConfigurationModel(cookiesConfiguration: .flowType(.tcf))\n",
+        })
+        self.assertEqual(got["IOS-09"], "manual")
+        self.assertEqual(got["IOS-08"], "na:flow-tcf")
+
+    def test_brands_without_firebase_is_na(self):
+        got = self.scan({
+            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
+        })
+        self.assertEqual(got["AND-07"], "na:no-google-sdk")
+        self.assertEqual(got["AND-06"], "na:no-sign-out")
+        self.assertEqual(got["AND-09"], "na:no-webview")
+        self.assertEqual(got["WV-01"], "na:no-webview")
+
+    def test_webview_without_axeptio_token_is_manual(self):
+        got = self.scan({
+            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nimport android.webkit.WebView\nfun f(w: WebView) = w.loadUrl(\"https://x\")\n",
+        })
+        self.assertEqual(got["AND-09"], "manual")
+        self.assertEqual(got["WV-01"], "na:no-axeptio-token")
+
+    def test_major_behind_is_high(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {
+                "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:0.9.0") }\n',
+                "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
+            })
+            res = audit.scan(d, LATEST)
+        ver = [r for r in res["results"] if r["id"] == "VER-01"][0]
+        self.assertEqual((ver["outcome"], ver["severity"]), ("finding", "HIGH"))
+
+    def test_minor_behind_is_medium_and_offline_is_manual(self):
+        files = {
+            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.3.0") }\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
+        }
+        with tempfile.TemporaryDirectory() as d:
+            write(d, files)
+            res = audit.scan(d, LATEST)
+            off = outcomes(audit.scan(d, {}))
+        ver = [r for r in res["results"] if r["id"] == "VER-01"][0]
+        self.assertEqual(ver["severity"], "MEDIUM")
+        self.assertEqual(off["VER-01"], "manual")
+
+    def test_ios_toolchain_below_minimum(self):
+        got = self.scan({
+            "Package.swift": '// swift-tools-version:5.7\nlet p = Package(platforms: [.iOS(.v16)], dependencies: [.package(url: "https://github.com/axeptio/native-ios-sdk.git", from: "1.4.1")])\n',
+            "Sources/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-03"], "finding:Package.swift")
+        self.assertEqual(got["VER-01"], "pass")
+
+    def test_ios_branch_requirement_is_floating(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk",\n"state":{"branch":"master","revision":"abc"}}]}',
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-02"], "finding:Package.resolved")
+        self.assertEqual(got["VER-01"], "manual")
+
+    GRADLE = 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n'
+
+    def test_ignored_local_secret_is_not_a_finding(self):
+        with tempfile.TemporaryDirectory() as d:
+            subprocess.run(["git", "init", "-q", d], check=True)
+            write(d, {
+                ".gitignore": "local.properties\n",
+                "local.properties": "axeptioToken=Abc123Def456Ghi789\n",
+                "app/build.gradle.kts": self.GRADLE,
+                "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n",
+            })
+            got = outcomes(audit.scan(d, LATEST))
+        self.assertEqual(got["AND-01"], "pass")
+
+    def test_committed_local_properties_is_a_finding(self):
+        got = self.scan({
+            "local.properties": "axeptioToken=Abc123Def456Ghi789\n",
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n",
+        })
+        self.assertEqual(got["AND-01"], "finding:local.properties")
+
+    def test_same_line_debug_guard(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nenvironment = if (BuildConfig.DEBUG) AxeptioEnvironment.Staging else AxeptioEnvironment.Production\n",
+        })
+        self.assertEqual(got["AUTH-04"], "pass")
+
+    def test_key_name_constant_is_not_a_token(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": 'import io.axeptio.sdk.AxeptioSDK\nconst val TOKEN_KEY = "axeptio_token_param"\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n',
+        })
+        self.assertEqual(got["AND-01"], "pass")
+
+    def test_build_config_field_literal_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + 'android { defaultConfig { buildConfigField("String", "AXEPTIO_TOKEN", "\\"Abc123Def456Ghi789\\"") } }\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n",
+        })
+        self.assertEqual(got["AND-01"], "finding:app/build.gradle.kts")
+
+    def test_strings_xml_token_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/main/res/values/strings.xml": '<resources>\n<string name="axeptio_token">Abc123Def456Ghi789</string>\n</resources>\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = getString(R.string.axeptio_token)\n}\n",
+        })
+        self.assertEqual(got["AND-01"], "finding:app/src/main/res/values/strings.xml")
+
+    def test_no_token_argument_found_is_manual(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app, config)\n",
+        })
+        self.assertEqual(got["AND-01"], "manual")
+
+    def test_ios_initialize_in_helper_called_from_main(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App/MyApp.swift": "import SwiftUI\n@main\nstruct MyApp: App {\n    init() { ConsentSetup.start() }\n}\n",
+            "App/ConsentSetup.swift": "import AxeptioSDK\nenum ConsentSetup {\n    static func start() {\n        Task { await Axeptio.shared.initialize(with: config) }\n    }\n}\n",
+        })
+        self.assertEqual(got["IOS-02"], "pass")
+
+    def test_gradle_variable_version_is_resolved(self):
+        got = self.scan({
+            "app/build.gradle.kts": 'val axeptioVersion = providers.gradleProperty("axeptioVersion").getOrElse("1.3.0")\ndependencies { implementation("io.axeptio:sdk:$axeptioVersion") }\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-01"], "finding:app/build.gradle.kts")
+
+    def test_label_text_is_not_a_token(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/main/res/values/strings.xml": '<resources>\n<string name="config_label_token">Bearer token</string>\n</resources>\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.initialize(app) {\n    token = BuildConfig.AXEPTIO_TOKEN\n}\n",
+        })
+        self.assertEqual(got["AND-01"], "pass")
+
+    def test_listener_on_error_in_another_file(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.setEventListener(Logger)\n",
+            "app/src/Logger.kt": "object Logger : AxeptioEventListener {\n    override fun onError(error: AxeptioError) {}\n}\n",
+        })
+        self.assertEqual(got["AND-12"], "pass")
+
+    def test_bearer_in_query_string_is_auth02(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {
+                "app/build.gradle.kts": self.GRADLE,
+                "app/src/App.kt": 'import io.axeptio.sdk.AxeptioSDK\nval u = "$base/page?key=$authToken"\n',
+            })
+            res = audit.scan(d, LATEST)
+        hit = [r for r in res["results"] if r["id"] == "AUTH-02"][0]
+        self.assertEqual((hit["outcome"], hit["lines"]), ("finding", [2]))
+
+    def test_partial_android_toolchain_is_manual(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + "android { compileSdk = 36 }\n",
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-03"], "manual")
+
+    def test_initialize_outside_on_create_in_application_file(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/main/AndroidManifest.xml": '<application android:name=".App" />\n',
+            "app/src/App.kt": ("import io.axeptio.sdk.AxeptioSDK\nclass App : Application() {\n    override fun onCreate() { super.onCreate() }\n}\n"
+                               "fun later(app: Application) {\n    AxeptioSDK.initialize(app) { token = BuildConfig.T }\n}\n"),
+        })
+        self.assertEqual(got["AND-02"], "finding:app/src/App.kt")
+
+    def test_consent_gate_in_another_file_does_not_pass(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": "import io.axeptio.sdk.AxeptioSDK\nfun open(a: Activity) = AxeptioSDK.showConsentFlow(a)\n",
+            "app/src/Other.kt": "fun watch() = repeatOnLifecycle(STARTED) { AxeptioSDK.consentStatusFlow.collect { } }\n",
+        })
+        self.assertEqual(got["AND-03"], "finding:app/src/Main.kt")
+
+    def test_gcm_needs_all_four_denied_defaults(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + 'dependencies { implementation("com.google.firebase:firebase-analytics:22.1.0") }\n',
+            "app/src/main/AndroidManifest.xml": '<meta-data android:name="google_analytics_default_allow_analytics_storage" android:value="false" />\n',
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nfun onGoogleConsentModeUpdate(c: Any) { Firebase.analytics.setConsent(m) }\n",
+        })
+        self.assertEqual(got["AND-07"], "finding:app/src/App.kt")
+
+    def test_att_key_only_in_project_metadata_does_not_pass(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App.xcodeproj/project.pbxproj": "/* NSUserTrackingUsageDescription mentioned in a comment */\n",
+            "App/Info.plist": "<plist><dict>\n</dict></plist>\n",
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(got["IOS-05"], "finding:App/Info.plist")
+
+    def test_multiline_initialize_permissions_need_usage_keys(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App/Info.plist": "<plist><dict>\n<key>NSUserTrackingUsageDescription</key><string>x</string>\n</dict></plist>\n",
+            "App/A.swift": "import AxeptioSDK\nawait Axeptio.shared.initialize(\n    with: config,\n    permissions: [.camera],\n    onConsentsUpdated: nil\n)\n",
+        })
+        self.assertEqual(got["IOS-05"], "finding:App/Info.plist")
+
+    def test_bearer_literal_in_a_log_is_masked(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {
+                "app/build.gradle.kts": self.GRADLE,
+                "app/src/App.kt": 'import io.axeptio.sdk.AxeptioSDK\nLog.d("auth", "bearer Zq9xLiveSecret77")\n',
+            })
+            text = json.dumps(audit.scan(d, LATEST))
+        self.assertNotIn("Zq9xLiveSecret77", text)
+
+    def test_show_without_should_display_gate_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": ("import io.axeptio.sdk.AxeptioSDK\nfun f() = repeatOnLifecycle(STARTED) { AxeptioSDK.consentStatusFlow.collect { } }\n"
+                                "fun g(a: Activity) = AxeptioSDK.showConsentFlow(a)\n"),
+        })
+        self.assertEqual(got["AND-03"], "finding:app/src/Main.kt")
+
+    def test_manifest_attribute_order_does_not_matter(self):
+        meta = "".join(f'<meta-data android:value="false" android:name="google_analytics_default_allow_{k}" />\n'
+                       for k in ("analytics_storage", "ad_storage", "ad_user_data", "ad_personalization_signals"))
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + 'dependencies { implementation("com.google.firebase:firebase-analytics:22.1.0") }\n',
+            "app/src/main/AndroidManifest.xml": meta,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\noverride fun onGoogleConsentModeUpdate(c: GoogleConsentV2) {\n    Firebase.analytics.setConsent(m)\n}\n",
+        })
+        self.assertEqual(got["AND-07"], "pass")
+
+    def test_set_consent_must_be_in_the_callback(self):
+        meta = "".join(f'<meta-data android:name="google_analytics_default_allow_{k}" android:value="false" />\n'
+                       for k in ("analytics_storage", "ad_storage", "ad_user_data", "ad_personalization_signals"))
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE + 'dependencies { implementation("com.google.firebase:firebase-analytics:22.1.0") }\n',
+            "app/src/main/AndroidManifest.xml": meta,
+            "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\noverride fun onGoogleConsentModeUpdate(c: GoogleConsentV2) {}\n",
+            "app/src/Other.kt": "fun x() = Firebase.analytics.setConsent(m)\n",
+        })
+        self.assertEqual(got["AND-07"], "finding:app/src/App.kt")
+
+    def test_ios_helper_in_main_file_not_called_at_launch(self):
+        got = self.scan({
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "App/MyApp.swift": ("import AxeptioSDK\n@main\nstruct MyApp: App {\n    var body: some Scene { WindowGroup { V() } }\n}\n"
+                                "func startLater() {\n    Task { await Axeptio.shared.initialize(with: c) }\n}\n"),
+        })
+        self.assertEqual(got["IOS-02"], "finding:App/MyApp.swift")
+
+    def test_config_fetch_failed_without_shutdown_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": "import io.axeptio.sdk.AxeptioSDK\nwhen (s) {\n    is ConsentStatus.ConfigFetchFailed -> Unit\n}\n",
+        })
+        self.assertEqual(got["AND-05"], "finding:app/src/Main.kt")
+
+    def test_auth_token_value_in_a_log_is_masked(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {
+                "app/build.gradle.kts": self.GRADLE,
+                "app/src/App.kt": 'import io.axeptio.sdk.AxeptioSDK\nLog.d("authToken", "authToken=Abc123Def456")\n',
+            })
+            text = json.dumps(audit.scan(d, LATEST))
+        self.assertNotIn("Abc123Def456", text)
+
+    def test_negated_debug_guard_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/App.kt": ("import io.axeptio.sdk.AxeptioSDK\nif (!BuildConfig.DEBUG) {\n"
+                               "    environment = AxeptioEnvironment.Staging\n}\n"),
+        })
+        self.assertEqual(got["AUTH-04"], "finding:app/src/App.kt")
+
+    IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}'
+
+    def test_ios_toolchain_without_xcode_version_stays_manual(self):
+        got = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 17.0;\n",
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(got["VER-03"], "manual")
+
+    def test_ios_toolchain_reads_xcode_version(self):
+        ok = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 17.0;\nLastUpgradeCheck = 1600;\n",
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        old = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App.xcodeproj/project.pbxproj": "IPHONEOS_DEPLOYMENT_TARGET = 17.0;\nLastUpgradeCheck = 1520;\n",
+            "App/A.swift": "import AxeptioSDK\n",
+        })
+        self.assertEqual(ok["VER-03"], "pass")
+        self.assertEqual(old["VER-03"], "finding:App.xcodeproj/project.pbxproj")
+
+    def test_show_not_on_the_gated_path_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": ("import io.axeptio.sdk.AxeptioSDK\nfun start(a: Activity) {\n    AxeptioSDK.showConsentFlow(a)\n}\n"
+                                + "\n" * 12 +
+                                "fun watch() = repeatOnLifecycle(STARTED) {\n    AxeptioSDK.consentStatusFlow.collect { s ->\n"
+                                "        log(s is ConsentStatus.Ready && s.shouldDisplayConsents)\n    }\n}\n"),
+        })
+        self.assertEqual(got["AND-03"], "finding:app/src/Main.kt")
+
+    def test_ios_presentation_not_near_the_gate_is_a_finding(self):
+        got = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App/V.swift": ("import AxeptioSDK\nfunc start(vc: UIViewController) {\n    Axeptio.shared.presentConsentFlow(from: vc, for: .all)\n}\n"
+                            + "\n" * 20 + "var status = Axeptio.shared.consentStatus\n"),
+        })
+        self.assertEqual(got["IOS-03"], "finding:App/V.swift")
+
+    def test_config_fetch_failed_shutdown_without_reinit_is_a_finding(self):
+        got = self.scan({
+            "app/build.gradle.kts": self.GRADLE,
+            "app/src/Main.kt": ("import io.axeptio.sdk.AxeptioSDK\nwhen (s) {\n    is ConsentStatus.ConfigFetchFailed -> {\n"
+                                "        AxeptioSDK.shutdown()\n    }\n}\n"),
+        })
+        self.assertEqual(got["AND-05"], "finding:app/src/Main.kt")
+
+    def test_ios_config_fetch_failed_without_retry_is_a_finding(self):
+        got = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App/V.swift": "import AxeptioSDK\nswitch status {\ncase .configFetchFailed:\n    break\ndefault: break\n}\n",
+        })
+        self.assertEqual(got["IOS-06"], "finding:App/V.swift")
+
+    def test_ios_config_fetch_failed_retry_through_helper_passes(self):
+        got = self.scan({
+            "Package.resolved": self.IOS_PIN,
+            "App/Start.swift": "import AxeptioSDK\nfunc startAxeptio() async {\n    await Axeptio.shared.initialize(with: c)\n}\n",
+            "App/V.swift": "import AxeptioSDK\nswitch status {\ncase .configFetchFailed:\n    await startAxeptio()\ndefault: break\n}\n",
+        })
+        self.assertEqual(got["IOS-06"], "pass")
+
+    def test_version_compare(self):
+        self.assertEqual(audit.parse_version("v1.4.1"), (1, 4, 1))
+        self.assertEqual(audit.parse_version("1.4"), (1, 4, 0))
+        self.assertIsNone(audit.parse_version("1.+"))
+        self.assertIsNone(audit.parse_version(None))
+
+    def test_mask(self):
+        self.assertEqual(audit.mask("abcdefgh"), "abcd…")
+        self.assertEqual(audit.mask("ab"), "…")
+
+
+class CliTest(unittest.TestCase):
+    def test_cli_prints_json(self):
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            code = audit.main([str(FIXTURES / "ios-compliant"), "--latest-ios", "1.4.1", "--latest-android", "1.4.1"])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(buf.getvalue())["meta"]["platforms"], ["ios"])
+
+    def test_cli_no_sdk_exit_code(self):
+        with tempfile.TemporaryDirectory() as d:
+            buf = io.StringIO()
+            err = io.StringIO()
+            with redirect_stdout(buf), redirect_stderr(err):
+                code = audit.main([d])
+        self.assertEqual(code, 2)
+        self.assertEqual(buf.getvalue(), "")
+        self.assertIn("no Axeptio native SDK", err.getvalue())
+
+
+if __name__ == "__main__":
+    unittest.main()

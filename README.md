@@ -56,6 +56,14 @@ Never paste a bearer token into the chat or the code. Both skills use placeholde
 
 Report a gap in the guide itself on [headless-cmp-client](https://github.com/axeptio/headless-cmp-client/issues). Keep `SKILL.md` short: checks and steps live in `references/`, and every row links to a guide section.
 
+The native SDK checks of the audit run in `skills/axeptio-consent-audit/scripts/` (Python 3.12, standard library only). Change a check there, add or update its fixture expectation in `tests/expected/`, and run:
+
+```bash
+python3 -m unittest discover -s tests
+```
+
+CI also enforces coverage (lines, statements and functions ≥ 90%, branches ≥ 85%) and checks every guide link against the pinned guide commit.
+
 ## License
 
 [MIT](./LICENSE)

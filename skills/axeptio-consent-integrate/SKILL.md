@@ -11,11 +11,12 @@ description: Integrate Axeptio consent into an app, step by step, following the 
 
 **Rules:**
 
-- **Never write a real token, project ID or configuration ID into code.** Use placeholders (`<PROJECT_ID>`, `<CONFIG_ID>`, `<BEARER_TOKEN>`), loaded from uncommitted configuration, secure storage or a backend. Ask the user which secret model they use. **Relay** (preferred): the app's backend calls the API and adds the bearer, so the bearer never reaches the device. **Vending**: the backend hands the bearer to the app, which keeps it in Keychain/Keystore and refetches it on `401`. Never bundle the bearer.
+- **Never write a real token, project ID or configuration ID into code.** Use placeholders (`<PROJECT_ID>`, `<CONFIG_ID>`, `<BEARER_TOKEN>`), loaded from uncommitted configuration, secure storage or a backend. Ask the user which secret model they use. **Relay** (preferred): the app's backend calls the API and adds the bearer, so the bearer never reaches the device. **Vending**: the backend hands the bearer to the app, which keeps it in Keychain/Keystore and refetches it on `401`. Never bundle the bearer in a headless app. A native SDK takes the bearer at `initialize`, so on SDK paths load it from uncommitted build configuration or from your server, as the guide says; tell the user that a build-configuration token ships inside the app.
 - Never put the bearer token in a URL or a log.
 - Use staging (`https://staging-api.axeptio.tech`) in debug builds only. Release builds use production. The audit flags staging reachable in release.
 - Copy no more code than the guide shows. Adapt it to the app's existing patterns: HTTP client, state, storage, UI kit.
 - Ask before adding a dependency.
+- **Dry run:** when the user asks for a dry run (`--dry-run`, "dry run", "just show the plan"), do steps 1–3 and read the step 4 references to build the plan, then print it and stop. Make no edit, install nothing and run no build. Questions you would ask become pre-apply items. Print the plan as a table: file (or `—`), change, guide section (or `—`). Then list the dependencies you would add (with versions, asked again at apply time), the values the user must supply, your assumptions, the pre-apply items and the guide gaps you hit. A later request without the dry run applies the same plan.
 
 ## 1. Detect the stack and pick the path
 

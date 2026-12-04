@@ -1,0 +1,12 @@
+// !$*UTF8*$!
+{
+	objects = {
+		0A /* Project */ = { isa = PBXProject; attributes = { LastUpgradeCheck = 1600; }; };
+		1A /* Debug */ = { buildSettings = { IPHONEOS_DEPLOYMENT_TARGET = 17.0; SWIFT_VERSION = 5.9; }; };
+		2B /* XCRemoteSwiftPackageReference "native-ios-sdk" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/axeptio/native-ios-sdk.git";
+			requirement = { kind = upToNextMajorVersion; minimumVersion = 1.4.1; };
+		};
+	};
+}

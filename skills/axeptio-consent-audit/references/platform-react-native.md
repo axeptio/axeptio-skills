@@ -1,6 +1,6 @@
 # Overlay: React Native / Expo, headless API
 
-Applies to React Native or Expo apps calling `/mobile/`. Guide: [react-native](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/react-native.md). Run all core checks. A `Refines` row merges with its core check (SKILL.md §4). The repository's example app is a demo: findings against code copied from it are still findings.
+Applies to React Native or Expo apps calling `/mobile/`. Guide: [react-native](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/react-native.md). Run all core checks. A `Refines` row merges with its core check (SKILL.md §5). The repository's example app is a demo: findings against code copied from it are still findings.
 
 | ID    | Flow   | Look for                                                             | Expected                                                                                                           | Sev    | Guide                                                                                                                                                                      |
 | ----- | ------ | -------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------ | ------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -1,0 +1,726 @@
+#!/usr/bin/env python3
+"""Audit an app's Axeptio native SDK (Android, iOS) integration.
+
+Reads the repository, applies every SDK-track check of checks.json and prints
+one JSON document: detection metadata plus one result per check (and per file
+for findings). Read-only; standard library only; Python 3.12+.
+
+Usage: audit.py <repo> [--latest-android X.Y.Z] [--latest-ios X.Y.Z]
+Exit codes: 0 done, 2 no native Axeptio SDK found.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import pathlib
+import re
+import subprocess
+import sys
+
+HERE = pathlib.Path(__file__).resolve().parent
+CATALOGUE = json.loads((HERE / "checks.json").read_text())
+CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
+# Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
+REVISION: dict[str, int] = {}
+
+SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
+BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
+SKIP_DIRS = {".git", "build", ".gradle", "Pods", "node_modules", ".build", "DerivedData", ".idea"}
+MAX_BYTES = 1_000_000
+
+LOG = re.compile(r"\b(Log\.[dviwe]|println|print|NSLog|os_log|logger\.\w+|Logger\.\w+)\s*\(")
+BEARER = re.compile(r"(?i)(bearer|authtoken|auth_token)")
+LITERAL_VAR = re.compile(r"(?i)\b(?:let|var|val)\s+(\w*(?:token|bearer)\w*)\s*(?::\s*\w+\s*)?=\s*\"([^\"<$\\][^\"]{7,})\"")
+KEY_NAME = re.compile(r"(?i)(key|name|param|header|field)$")
+SIGN_OUT = re.compile(r"\b(?:fun|func)\s+(?:sign_?[oO]ut|log_?[oO]ut)\b")
+WEBVIEW = re.compile(r"\b(WebView|CustomTabsIntent|WKWebView|SFSafariViewController)\b")
+
+
+class NoSdkError(Exception):
+    """The repository has no Axeptio native SDK integration."""
+
+
+def mask(value: str) -> str:
+    return value[:4] + "…" if len(value) > 4 else "…"
+
+
+def parse_version(raw: str | None) -> tuple[int, int, int] | None:
+    if not raw:
+        return None
+    m = re.fullmatch(r"v?(\d+)\.(\d+)(?:\.(\d+))?", raw.strip())
+    if not m:
+        return None
+    return int(m.group(1)), int(m.group(2)), int(m.group(3) or 0)
+
+
+def literal_tokens(line: str) -> list[str]:
+    """Token-like string literals assigned to a token/bearer variable; key names are not tokens."""
+    return [m.group(2) for m in LITERAL_VAR.finditer(line)
+            if not KEY_NAME.search(m.group(1)) and not re.fullmatch(r"[A-Za-z_]+", m.group(2))
+            and not re.search(r"\s", m.group(2))]
+
+
+def listed_files(root: pathlib.Path) -> list[pathlib.Path]:
+    """Tracked and untracked-but-not-ignored files; a plain walk outside a git work tree."""
+    try:
+        out = subprocess.run(["git", "-C", str(root), "ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+                             capture_output=True, check=True)
+        return sorted(root / p for p in out.stdout.decode().split("\0") if p)
+    except (OSError, subprocess.CalledProcessError):
+        return sorted(root.rglob("*"))
+
+
+class Repo:
+    def __init__(self, root: pathlib.Path):
+        self.root = root
+        self.files: dict[str, list[str]] = {}
+        for p in listed_files(root):
+            rel = p.relative_to(root)
+            if any(part in SKIP_DIRS for part in rel.parts) or not p.is_file():
+                continue
+            if p.suffix not in SOURCE | BUILD or p.stat().st_size > MAX_BYTES:
+                continue
+            try:
+                self.files[rel.as_posix()] = p.read_text(errors="replace").splitlines()
+            except OSError:
+                continue
+
+    def grep(self, pattern, exts=None, files=None):
+        rx = re.compile(pattern) if isinstance(pattern, str) else pattern
+        hits = []
+        for rel, lines in self.files.items():
+            if exts and pathlib.PurePath(rel).suffix not in exts:
+                continue
+            if files is not None and rel not in files:
+                continue
+            for n, line in enumerate(lines, 1):
+                if rx.search(line):
+                    hits.append((rel, n, line))
+        return hits
+
+    def text(self, rel):
+        return "\n".join(self.files.get(rel, []))
+
+    def has(self, pattern, exts=None, files=None):
+        return bool(self.grep(pattern, exts, files))
+
+
+def definition(cid: str) -> str:
+    """Hash of what decides the outcome: wording and links are left out, so editing them is not a rule change."""
+    c = CHECK_DEFS[cid]
+    raw = json.dumps([cid, c["severity"], c["platforms"], c["flow"], REVISION.get(cid, 1)])
+    return hashlib.sha1(raw.encode()).hexdigest()[:8]
+
+
+BEARER_VALUE = re.compile(r"(?i)((?:bearer|auth_?token)[\s:=\"']+)([A-Za-z0-9._\-]{8,})")
+
+
+def clean(line: str, secrets=()) -> str:
+    out = line.strip()
+    for s in secrets:
+        out = out.replace(s, mask(s))
+    for value in literal_tokens(out):
+        out = out.replace(value, mask(value))
+    out = BEARER_VALUE.sub(lambda m: m.group(1) + mask(m.group(2)), out)
+    return out[:120]
+
+
+class Ctx:
+    def __init__(self, repo: Repo, platforms, flows, latest, versions, secrets):
+        self.repo, self.platforms, self.flows = repo, platforms, flows
+        self.latest, self.versions, self.secrets = latest, versions, secrets
+        self.out: list[dict] = []
+
+    def emit(self, cid, outcome, hits=(), reason=None, evidence=None, severity=None):
+        base = CHECK_DEFS[cid]
+        hits = list(hits)
+        if outcome != "finding":
+            self.out.append(self._row(cid, outcome, None, [], evidence or "", reason, severity or base["severity"]))
+            return
+        by_file: dict[str, list] = {}
+        for rel, n, line in hits:
+            by_file.setdefault(rel, []).append((n, line))
+        for rel in sorted(by_file):
+            items = sorted(set(by_file[rel]))
+            ev = evidence if evidence is not None else clean(items[0][1], self.secrets)
+            self.out.append(self._row(cid, "finding", rel, sorted({n for n, _ in items}), ev, None,
+                                      severity or base["severity"]))
+
+    def _row(self, cid, outcome, rel, lines, evidence, reason, severity):
+        base = CHECK_DEFS[cid]
+        return {"id": cid, "outcome": outcome, "file": rel, "lines": lines, "evidence": evidence,
+                "reason": reason, "severity": severity, "check": base["check"], "expected": base["expected"],
+                "guide": base["guide"], "category": base["category"], "def": definition(cid)}
+
+    def anchor(self, *patterns):
+        """First hit of the first pattern that matches: where to anchor an (absent) finding."""
+        for p in patterns:
+            hits = self.repo.grep(p, SOURCE)
+            if hits:
+                return hits[0]
+        return None
+
+    def absent(self, cid, what, *anchors):
+        hit = self.anchor(*anchors)
+        if hit is None:
+            rel = next(iter(self.repo.files))
+            hit = (rel, 1, "")
+        self.emit(cid, "finding", [hit], evidence=f"(absent) {what}")
+
+
+# ---------- detection ----------
+
+ANDROID_SIGNAL = r"io\.axeptio:sdk|import io\.axeptio\.sdk|module\s*=\s*\"io\.axeptio:sdk\""
+IOS_SIGNAL = r"import AxeptioSDK|native-ios-sdk"
+
+
+def detect(repo: Repo):
+    platforms, evidence = [], {}
+    for name, rx in (("android", ANDROID_SIGNAL), ("ios", IOS_SIGNAL)):
+        hits = repo.grep(rx)
+        if hits:
+            platforms.append(name)
+            evidence[name] = f"{hits[0][0]}:{hits[0][1]}"
+    if not platforms:
+        raise NoSdkError("no Axeptio native SDK found")
+    flows = []
+    if repo.has(r"AxeptioService\.Brands|\.flowType\(\.brands\)"):
+        flows.append("brands")
+    if repo.has(r"AxeptioService\.Publisher|\.flowType\(\.tcf\)"):
+        flows.append("tcf")
+    return platforms, flows or ["brands"], evidence
+
+
+def gradle_variable(repo: Repo, name: str):
+    """Value of a Gradle variable: its last version-like literal (val x = ... "1.4.1"), or gradle.properties."""
+    for rel, n, line in repo.grep(rf"\b(?:val|def|var)\s+{re.escape(name)}\b|^\s*{re.escape(name)}\s*=", BUILD):
+        found = re.findall(r"\"?(\d+\.\d+(?:\.\d+)?)\"?", line.split("=", 1)[-1])
+        if found:
+            return found[-1], (rel, n, line)
+    return None, None
+
+
+def android_version(repo: Repo):
+    for rel, n, line in repo.grep(r"io\.axeptio:sdk:([^\"'\s)]+)", {".gradle", ".kts", ".toml"}):
+        raw = re.search(r"io\.axeptio:sdk:([^\"'\s)]+)", line).group(1)
+        var = re.fullmatch(r"\$\{?(\w+)\}?", raw)
+        if var:
+            value, _ = gradle_variable(repo, var.group(1))
+            return (value or raw), (rel, n, line)
+        return raw, (rel, n, line)
+    for rel, n, line in repo.grep(r"module\s*=\s*\"io\.axeptio:sdk\"", {".toml"}):
+        m = re.search(r"version\s*=\s*\"([^\"]+)\"", line)
+        if m:
+            return m.group(1), (rel, n, line)
+        ref = re.search(r"version\.ref\s*=\s*\"([^\"]+)\"", line)
+        if ref:
+            for r2, n2, l2 in repo.grep(rf"^\s*{re.escape(ref.group(1))}\s*=\s*\"", files={rel}):
+                return re.search(r"\"([^\"]+)\"", l2).group(1), (r2, n2, l2)
+    return None, None
+
+
+def ios_version(repo: Repo):
+    for rel, lines in repo.files.items():
+        if not rel.endswith("Package.resolved"):
+            continue
+        for i, line in enumerate(lines):
+            if "native-ios-sdk" in line:
+                for j in range(i, min(i + 8, len(lines))):
+                    m = re.search(r"\"(version|branch|revision)\"\s*:\s*\"([^\"]+)\"", lines[j])
+                    if m and m.group(1) != "revision":
+                        raw = m.group(2) if m.group(1) == "version" else f"branch:{m.group(2)}"
+                        return raw, (rel, j + 1, lines[j])
+    for rel, n, line in repo.grep(r"minimumVersion\s*=\s*[\d.]+", {".pbxproj"}):
+        if "native-ios-sdk" in repo.text(rel):
+            return re.search(r"minimumVersion\s*=\s*([\d.]+)", line).group(1), (rel, n, line)
+    for rel, n, line in repo.grep(r"native-ios-sdk.*(from|exact):\s*\"[\d.]+\"", {".swift"}):
+        return re.search(r"\"([\d.]+)\"", line.split("native-ios-sdk", 1)[1]).group(1), (rel, n, line)
+    return None, None
+
+
+# ---------- checks ----------
+
+def c_ver01(c: Ctx):
+    for plat in c.platforms:
+        raw, hit = c.versions[plat]
+        cur, latest = parse_version(raw), parse_version(c.latest.get(plat))
+        if cur is None or latest is None:
+            c.emit("VER-01", "manual", evidence=f"{plat}: in use {raw or 'unknown'}, latest {c.latest.get(plat) or 'unresolved'}")
+        elif cur < latest:
+            sev = "HIGH" if cur[0] < latest[0] else "MEDIUM"
+            c.emit("VER-01", "finding", [hit], evidence=f"{plat} SDK {raw}; latest {c.latest[plat]}", severity=sev)
+        else:
+            c.emit("VER-01", "pass")
+
+
+def c_ver02(c: Ctx):
+    hits = []
+    for plat in c.platforms:
+        raw, hit = c.versions[plat]
+        if raw and ("+" in raw or raw.startswith("latest.") or raw.startswith("branch:")):
+            hits.append(hit)
+    hits += c.repo.grep(r"native-ios-sdk.*branch:", {".swift"})
+    c.emit("VER-02", "finding" if hits else "pass", hits)
+
+
+def _below(value: str, minimum: tuple) -> bool:
+    v = parse_version(value if "." in value else value + ".0")
+    return v is not None and v < minimum
+
+
+ANDROID_TOOLCHAIN = [
+    ("minSdk", r"\bminSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 33),
+    ("compileSdk", r"\bcompileSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 36),
+    ("JDK", r"jvmToolchain\((\d+)\)", lambda v: int(v) < 21),
+    ("JDK", r"JavaVersion\.VERSION_(\d+)", lambda v: int(v) < 21),
+    ("Kotlin", r"org\.jetbrains\.kotlin[\w.\-]*\"\)?\s*version\s*\"([\d.]+)\"", lambda v: _below(v, (2, 2, 0))),
+    ("Kotlin", r"^\s*kotlin\s*=\s*\"([\d.]+)\"", lambda v: _below(v, (2, 2, 0))),
+]
+IOS_TOOLCHAIN = [
+    ("iOS deployment target", r"IPHONEOS_DEPLOYMENT_TARGET\s*=\s*([\d.]+)", lambda v: _below(v, (17, 0, 0))),
+    ("iOS deployment target", r"\.iOS\(\.v(\d+)", lambda v: int(v) < 17),
+    ("Swift tools", r"swift-tools-version:\s*([\d.]+)", lambda v: _below(v, (5, 9, 0))),
+    # Xcode 16 ships Swift 6, so a project last upgraded in Xcode 16+ meets the Swift 5.9 floor too.
+    ("Xcode", r"LastUpgradeCheck\s*=\s*(\d+)", lambda v: int(v) < 1600),
+]
+REQUIRED_TOOLCHAIN = {"android": {"minSdk", "compileSdk", "JDK", "Kotlin"}, "ios": {"iOS deployment target", "Xcode"}}
+
+
+def c_ver03(c: Ctx):
+    """A pass needs every required value read and none below minimum; anything unread stays manual."""
+    hits, seen = [], set()
+    rules = (ANDROID_TOOLCHAIN if "android" in c.platforms else []) + (IOS_TOOLCHAIN if "ios" in c.platforms else [])
+    for group, rx, bad in rules:
+        for rel, n, line in c.repo.grep(rx, BUILD | {".swift"}):
+            seen.add(group)
+            if bad(re.search(rx, line).group(1)):
+                hits.append((rel, n, line))
+    missing = sorted(set().union(*(REQUIRED_TOOLCHAIN[p] for p in c.platforms)) - seen)
+    if hits:
+        c.emit("VER-03", "finding", hits)
+    elif missing:
+        c.emit("VER-03", "manual", evidence="not found in build files: " + ", ".join(missing))
+    else:
+        c.emit("VER-03", "pass")
+
+
+def c_ver06(c: Ctx):
+    known = [f"{p} {c.versions[p][0]}" for p in c.platforms if parse_version(c.versions[p][0])]
+    if known:
+        c.emit("VER-06", "info", evidence="list known issues for SDK " + ", ".join(known))
+    else:
+        c.emit("VER-06", "manual", evidence="SDK version unresolved")
+
+
+BEARER_IN_URL = re.compile(r"(?i)[?&][\w-]+=\$?\{?[\w.]*(bearer|authtoken|auth_token)")
+
+
+def c_auth02(c: Ctx):
+    hits = [h for h in c.repo.grep(LOG, SOURCE) if BEARER.search(h[2])] + c.repo.grep(BEARER_IN_URL, SOURCE)
+    c.emit("AUTH-02", "finding" if hits else "pass", hits)
+
+
+def c_auth03(c: Ctx):
+    rx = re.compile(r"putString\(|UserDefaults|SharedPreferences|\.edit\(\)")
+    hits = [h for h in c.repo.grep(rx, SOURCE) if BEARER.search(h[2])]
+    c.emit("AUTH-03", "finding" if hits else "pass", hits)
+
+
+def _ios_debug_guarded(lines, idx) -> bool:
+    depth_debug = False
+    for line in lines[:idx]:
+        s = line.strip()
+        if s.startswith("#if") and "DEBUG" in s and "!DEBUG" not in s:
+            depth_debug = True
+        elif s.startswith("#else") or s.startswith("#endif"):
+            depth_debug = False
+    return depth_debug
+
+
+def c_auth04(c: Ctx):
+    hits = []
+    for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
+        window = c.repo.files[rel][max(0, n - 4):n]
+        if "/debug/" not in rel and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
+            hits.append((rel, n, line))
+    for rel, n, line in c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"}):
+        if not _ios_debug_guarded(c.repo.files[rel], n - 1):
+            hits.append((rel, n, line))
+    c.emit("AUTH-04", "finding" if hits else "pass", hits)
+
+
+def c_manual(cid):
+    return lambda c: c.emit(cid, "manual")
+
+
+def c_evt07(c: Ctx):
+    hits = c.repo.grep(r"/mobile/events|[\"']cookies:[a-z]", SOURCE)
+    c.emit("EVT-07", "finding" if hits else "pass", hits)
+
+
+def _sdk_token_literals(c: Ctx, plat):
+    var = [h for h in c.repo.grep(LITERAL_VAR, SOURCE) if literal_tokens(h[2]) and "Axeptio" in c.repo.text(h[0])]
+    if plat == "android":
+        hits = [h for h in c.repo.grep(r"^\s*token\s*=\s*\"[^\"<]", {".kt", ".java"}) if "AxeptioSDK" in c.repo.text(h[0])]
+        hits += c.repo.grep(r"(?i)^\s*axeptio\w*token\s*=\s*\S{8,}", {".properties"})
+        hits += c.repo.grep(r"(?i)buildConfigField\(\s*\"String\"\s*,\s*\"\w*token\w*\"\s*,\s*\"\\\"[^\"\\$<]{8,}", {".kts", ".gradle"})
+        hits += c.repo.grep(r"(?i)<string name=\"\w*token\w*\">[^<@$\s]{8,}</string>", {".xml"})
+        return hits + var
+    hits = c.repo.grep(r"authToken:\s*\"[^\"<]", {".swift"})
+    hits += c.repo.grep(r"(?i)^\s*\w*token\w*\s*=\s*[^$\s]\S{7,}", {".xcconfig"})
+    for rel, lines in c.repo.files.items():
+        if rel.endswith(".plist"):
+            for i, line in enumerate(lines[:-1]):
+                if re.search(r"(?i)<key>\w*token\w*</key>", line) and re.search(r"<string>([^<$][^<]{7,})</string>", lines[i + 1]):
+                    hits.append((rel, i + 2, lines[i + 1]))
+    return hits + var
+
+
+TOKEN_ARG = {"android": r"^\s*token\s*=\s*[^\"\s]", "ios": r"authToken:\s*[^\"\s]"}
+
+
+def c_token(cid, plat):
+    def run(c: Ctx):
+        hits = _sdk_token_literals(c, plat)
+        for _, _, line in hits:
+            for m in re.finditer(r"\"([^\"\\]{8,})|>([^<]{8,})<|=\s*(\S{8,})\s*$", line):
+                c.secrets.add(m.group(1) or m.group(2) or m.group(3))
+        if hits:
+            c.emit(cid, "finding", hits)
+        elif c.repo.has(TOKEN_ARG[plat], SOURCE):
+            c.emit(cid, "pass")
+        else:
+            c.emit(cid, "manual", evidence="token argument not found; check where the bearer token comes from")
+    return run
+
+
+def c_and02(c: Ctx):
+    inits = c.repo.grep(r"AxeptioSDK\.initialize\(", {".kt", ".java"})
+    if not inits:
+        c.absent("AND-02", "AxeptioSDK.initialize", r"AxeptioSDK")
+        return
+    if len(inits) > 1:
+        c.emit("AND-02", "finding", inits)
+        return
+    rel, n, _ = inits[0]
+    apps = c.repo.grep(r"class\s+(\w+)\s*:\s*Application\(\)", {".kt", ".java"})
+    ok = False
+    for arel, _, aline in apps:
+        name = re.search(r"class\s+(\w+)", aline).group(1)
+        registered = c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"})
+        if not registered:
+            continue
+        enclosing = [re.search(r"fun\s+(\w+)", l).group(1)
+                     for l in c.repo.files[rel][:n] if re.search(r"\bfun\s+\w+", l)]
+        if not enclosing:
+            continue
+        if arel == rel and enclosing[-1] == "onCreate":
+            ok = True
+        else:
+            ok = c.repo.has(rf"(?<!fun )\b{enclosing[-1]}\(", files={arel})
+    c.emit("AND-02", "pass" if ok else "finding", inits)
+
+
+def c_and03(c: Ctx):
+    shows = c.repo.grep(r"showConsentFlow\(", SOURCE)
+    if not shows:
+        c.absent("AND-03", "showConsentFlow", r"AxeptioSDK\.initialize")
+    elif not any(c.repo.has(r"consentStatusFlow", files={rel}) and c.repo.has(r"repeatOnLifecycle", files={rel})
+                 and _near(c, rel, n, r"shouldDisplayConsents", before=5, after=0)
+                 for rel, n, _ in shows):
+        c.emit("AND-03", "finding", shows[:1])
+    else:
+        c.emit("AND-03", "pass")
+
+
+def c_service(cid, rx):
+    def run(c: Ctx):
+        hits = c.repo.grep(rx, SOURCE)
+        c.emit(cid, "manual", evidence=clean(hits[0][2]) if hits else "(default) Brands")
+    return run
+
+
+KT_FUN = r"\bfun\s+(\w+)"
+SWIFT_FUNC = r"\bfunc\s+(\w+)"
+
+
+def _near(c: Ctx, rel, n, rx, before, after) -> bool:
+    return any(re.search(rx, l) for l in c.repo.files[rel][max(0, n - 1 - before):n + after])
+
+
+def _init_helpers(c: Ctx, init_rx, fn_rx) -> set:
+    """Names of the functions that call initialize, so a retry through a helper counts."""
+    names = set()
+    for rel, n, _ in c.repo.grep(init_rx, SOURCE):
+        found = [m.group(1) for l in c.repo.files[rel][:n] for m in [re.search(fn_rx, l)] if m]
+        if found:
+            names.add(found[-1])
+    return names
+
+
+def _retries(c: Ctx, hit, init_rx, fn_rx, need_shutdown) -> bool:
+    rel, n, _ = hit
+    window = c.repo.files[rel][n - 1:n + 6]
+    calls = [init_rx] + [rf"(?<!fun )(?<!func )\b{h}\(" for h in _init_helpers(c, init_rx, fn_rx)]
+    if need_shutdown and not any("shutdown(" in l for l in window):
+        return False
+    return any(re.search(rx, l) for l in window for rx in calls)
+
+
+def c_and05(c: Ctx):
+    hits = c.repo.grep(r"ConfigFetchFailed", SOURCE)
+    if not hits:
+        c.absent("AND-05", "ConfigFetchFailed handling", r"consentStatusFlow", r"AxeptioSDK\.initialize")
+        return
+    # The handler must shut the SDK down, then re-initialise, directly or through a helper.
+    if any(_retries(c, h, r"AxeptioSDK\.initialize\(", KT_FUN, True) for h in hits):
+        c.emit("AND-05", "pass")
+    else:
+        c.emit("AND-05", "finding", hits[:1], evidence="ConfigFetchFailed without shutdown() and initialize()")
+
+
+def c_ios06(c: Ctx):
+    hits = c.repo.grep(r"\.configFetchFailed", {".swift"})
+    if not hits:
+        c.absent("IOS-06", ".configFetchFailed handling", r"Axeptio\.shared\.initialize")
+    elif any(_retries(c, h, r"Axeptio\.shared\.initialize\(", SWIFT_FUNC, False) for h in hits):
+        c.emit("IOS-06", "pass")
+    else:
+        c.emit("IOS-06", "finding", hits[:1], evidence=".configFetchFailed without initialize() retry")
+
+
+def c_clear(cid):
+    def run(c: Ctx):
+        outs = c.repo.grep(SIGN_OUT, SOURCE)
+        if not outs:
+            c.emit(cid, "na", reason="no-sign-out")
+        elif c.repo.has(r"clearConsentData\(", SOURCE):
+            c.emit(cid, "pass")
+        else:
+            c.emit(cid, "finding", outs[:1], evidence=f"(absent) clearConsentData() — {clean(outs[0][2])}")
+    return run
+
+
+GCM_KEYS = ("analytics_storage", "ad_storage", "ad_user_data", "ad_personalization_signals")
+
+
+def c_gcm(cid, plat):
+    def run(c: Ctx):
+        if "brands" not in c.flows:
+            c.emit(cid, "na", reason="flow-tcf")
+            return
+        sdk = (r"firebase-analytics|com\.google\.firebase\.analytics" if plat == "android"
+               else r"firebase-ios-sdk|import FirebaseAnalytics")
+        if not c.repo.has(sdk):
+            c.emit(cid, "na", reason="no-google-sdk")
+            return
+        # setConsent must sit in the callback: within the 15 lines that follow it.
+        forwards = any(any("setConsent(" in l for l in c.repo.files[rel][n - 1:n + 15])
+                       for rel, n, _ in c.repo.grep(r"onGoogleConsentModeUpdate", SOURCE))
+        if plat == "android":
+            tags = [t for rel in c.repo.files if rel.endswith(".xml")
+                    for t in re.findall(r"<meta-data\b[^>]*>", c.repo.text(rel), re.S)]
+            denied = {m.group(1) for t in tags if re.search(r"android:value\s*=\s*[\"']false[\"']", t)
+                      for m in [re.search(r"android:name\s*=\s*[\"']google_analytics_default_allow_(\w+)[\"']", t)] if m}
+            defaults = set(GCM_KEYS) <= denied
+            anchor = (r"onGoogleConsentModeUpdate", r"AxeptioSDK\.initialize")
+        else:
+            plist = "\n".join(c.repo.text(r) for r in c.repo.files if r.endswith(".plist"))
+            defaults = all(re.search(rf"GOOGLE_ANALYTICS_DEFAULT_ALLOW_{k.upper()}</key>\s*<false/>", plist) for k in GCM_KEYS)
+            anchor = (r"onGoogleConsentModeUpdate", r"Axeptio\.shared\.initialize")
+        if forwards and defaults:
+            c.emit(cid, "pass")
+        else:
+            missing = ", ".join(w for w, ok in (("setConsent forwarding", forwards), ("denied defaults", defaults)) if not ok)
+            c.absent(cid, missing, *anchor)
+    return run
+
+
+def c_tcf(cid):
+    def run(c: Ctx):
+        if "tcf" in c.flows:
+            c.emit(cid, "manual")
+        else:
+            c.emit(cid, "na", reason="flow-brands")
+    return run
+
+
+def c_webshare(cid, token_rx):
+    def run(c: Ctx):
+        shares = c.repo.grep(r"axeptio_token", SOURCE)
+        if shares and all(BEARER.search(h[2]) for h in shares):
+            c.emit(cid, "na", reason="covered-by-WV-01")
+        elif shares:
+            bad = [h for h in shares if not BEARER.search(h[2]) and not c.repo.has(token_rx, files={h[0]})]
+            c.emit(cid, "finding" if bad else "pass", bad)
+        elif c.repo.has(WEBVIEW, SOURCE):
+            c.emit(cid, "manual")
+        else:
+            c.emit(cid, "na", reason="no-webview")
+    return run
+
+
+def c_and10(c: Ctx):
+    hits = c.repo.grep(r"resourceConfigurations|localeFilters", BUILD)
+    c.emit("AND-10", "manual" if hits else "pass", evidence=clean(hits[0][2]) if hits else "")
+
+
+def c_and11(c: Ctx):
+    files = {h[0] for h in c.repo.grep(r"AxeptioSDK\.initialize\(", SOURCE)}
+    hits = c.repo.grep(r"(?i)permission", SOURCE, files)
+    c.emit("AND-11", "manual" if hits else "na", reason=None if hits else "no-permissions")
+
+
+def c_and12(c: Ctx):
+    listeners = c.repo.grep(r"setEventListener\(", {".kt", ".java"})
+    if not listeners:
+        c.absent("AND-12", "setEventListener with onError", r"AxeptioSDK\.initialize")
+    elif any(c.repo.has(r"\bonError\b", files={h[0]}) for h in listeners) or any(
+            c.repo.has(r"\bonError\b", files={h[0]}) for h in c.repo.grep(r":\s*AxeptioEventListener\b", SOURCE)):
+        c.emit("AND-12", "pass")
+    else:
+        c.emit("AND-12", "finding", listeners[:1], evidence=f"(absent) onError — {clean(listeners[0][2])}")
+
+
+def c_ios02(c: Ctx):
+    inits = c.repo.grep(r"Axeptio\.shared\.initialize\(", {".swift"})
+    if not inits:
+        c.absent("IOS-02", "Axeptio.shared.initialize", r"AxeptioSDK")
+    elif len(inits) > 1:
+        c.emit("IOS-02", "finding", inits)
+    elif _called_from(c, inits[0], r"@main|didFinishLaunchingWithOptions|@UIApplicationMain", r"\bfunc\s+(\w+)"):
+        c.emit("IOS-02", "pass")
+    else:
+        c.emit("IOS-02", "finding", inits)
+
+
+LAUNCH_FUNCS = {"application", "didFinishLaunchingWithOptions", "onCreate"}
+
+
+def _called_from(c: Ctx, hit, entry_rx, fn_rx) -> bool:
+    """The call is in an entry-point file, or one hop away: its enclosing function is called from one."""
+    rel, n, _ = hit
+    entries = {h[0] for h in c.repo.grep(entry_rx, SOURCE)}
+    names = [m.group(1) for l in c.repo.files[rel][:n] for m in [re.search(fn_rx, l)] if m]
+    if rel in entries and (not names or names[-1] in LAUNCH_FUNCS):
+        return True  # inside init() or a launch callback of the entry point
+    return bool(names) and any(c.repo.has(rf"(?<!func )\b{names[-1]}\(", files={e}) for e in entries)
+
+
+def c_ios03(c: Ctx):
+    shows = c.repo.grep(r"makeConsentFlow|presentConsentFlow", {".swift"})
+    if not shows:
+        c.absent("IOS-03", "makeConsentFlow / presentConsentFlow", r"Axeptio\.shared\.initialize")
+        return
+    gated = [h for h in shows if _near(c, h[0], h[1], r"shouldDisplayConsents|\.ready\(", before=15, after=15)]
+    c.emit("IOS-03", "pass" if gated else "finding", [] if gated else shows[:1])
+
+
+def c_ios05(c: Ctx):
+    plists = [r for r in c.repo.files if r.endswith("Info.plist")]
+    plist_text = "\n".join(c.repo.text(r) for r in plists)
+    settings = "\n".join(c.repo.text(r) for r in c.repo.files if r.endswith(".pbxproj"))
+    need = ["NSUserTrackingUsageDescription"]
+    inits = "\n".join("\n".join(c.repo.files[rel][n - 1:n + 8])
+                      for rel, n, _ in c.repo.grep(r"Axeptio\.shared\.initialize\(", {".swift"}))
+    if ".camera" in inits:
+        need.append("NSCameraUsageDescription")
+    if ".microphone" in inits:
+        need.append("NSMicrophoneUsageDescription")
+    missing = [k for k in need if f"<key>{k}</key>" not in plist_text and f"INFOPLIST_KEY_{k}" not in settings]
+    if not missing:
+        c.emit("IOS-05", "pass")
+    elif plists:
+        line = next((i for i, l in enumerate(c.repo.files[plists[0]], 1) if "<dict>" in l), 1)
+        c.emit("IOS-05", "finding", [(plists[0], line, "")], evidence="(absent) " + ", ".join(missing))
+    else:
+        c.absent("IOS-05", ", ".join(missing), r"Axeptio\.shared\.initialize")
+
+
+def run_webview(c: Ctx, token_rx):
+    shares = c.repo.grep(r"axeptio_token", SOURCE)
+    if not shares:
+        reason = "no-axeptio-token" if c.repo.has(WEBVIEW, SOURCE) else "no-webview"
+        for cid in ("WV-01", "WV-02", "WV-03", "WV-04", "WV-05", "WV-06"):
+            c.emit(cid, "na", reason=reason)
+        return
+    wv01 = [h for h in shares if BEARER.search(h[2])]
+    c.emit("WV-01", "finding" if wv01 else "pass", wv01)
+    c.emit("WV-02", "manual")
+    c.emit("WV-03", "manual")
+    wv04 = [h for h in shares if re.search(r"[?&]axeptio_token=", h[2])]
+    c.emit("WV-04", "finding" if wv04 else "pass", wv04)
+    files = {h[0] for h in shares}
+    wv05 = [h for h in c.repo.grep(LOG, SOURCE, files) if re.search(r"(?i)url|axeptio_token", h[2])]
+    c.emit("WV-05", "finding" if wv05 else "pass", wv05)
+    c.emit("WV-06", "manual")
+
+
+CHECKS = {
+    "VER-01": c_ver01, "VER-02": c_ver02, "VER-03": c_ver03, "VER-06": c_ver06,
+    "AUTH-02": c_auth02, "AUTH-03": c_auth03, "AUTH-04": c_auth04,
+    "FLOW-06": c_manual("FLOW-06"), "EVT-07": c_evt07, "STO-06": c_manual("STO-06"),
+    **{f"A11Y-0{i}": c_manual(f"A11Y-0{i}") for i in range(1, 7)},
+    "AND-01": c_token("AND-01", "android"), "AND-02": c_and02, "AND-03": c_and03,
+    "AND-04": c_service("AND-04", r"targetService\s*=|configId\s*="),
+    "AND-05": c_and05,
+    "AND-06": c_clear("AND-06"), "AND-07": c_gcm("AND-07", "android"), "AND-08": c_tcf("AND-08"),
+    "AND-09": c_webshare("AND-09", r"getAxeptioToken"), "AND-10": c_and10, "AND-11": c_and11, "AND-12": c_and12,
+    "IOS-01": c_token("IOS-01", "ios"), "IOS-02": c_ios02, "IOS-03": c_ios03,
+    "IOS-04": c_service("IOS-04", r"cookiesConfiguration:"), "IOS-05": c_ios05,
+    "IOS-06": c_ios06,
+    "IOS-07": c_clear("IOS-07"), "IOS-08": c_gcm("IOS-08", "ios"), "IOS-09": c_tcf("IOS-09"),
+    "IOS-10": c_webshare("IOS-10", r"\baxeptioToken\b"), "IOS-11": c_manual("IOS-11"),
+    "WV-01": None, "WV-02": None, "WV-03": None, "WV-04": None, "WV-05": None, "WV-06": None,
+}
+
+
+def scan(root, latest: dict) -> dict:
+    repo = Repo(pathlib.Path(root))
+    platforms, flows, evidence = detect(repo)
+    versions = {"android": android_version(repo) if "android" in platforms else (None, None),
+                "ios": ios_version(repo) if "ios" in platforms else (None, None)}
+    ctx = Ctx(repo, platforms, flows, latest, versions, set())
+    order = [c["id"] for c in CATALOGUE["checks"]]
+    # Token checks first, so every literal they find is masked in later evidence.
+    first = [i for i in order if i in ("AND-01", "IOS-01")]
+    ran_webview = False
+    for cid in first + [i for i in order if i not in first]:
+        if not set(CHECK_DEFS[cid]["platforms"]) & set(platforms):
+            continue
+        if CHECKS[cid] is None:
+            if not ran_webview:
+                run_webview(ctx, None)
+                ran_webview = True
+            continue
+        CHECKS[cid](ctx)
+    rank = {cid: i for i, cid in enumerate(order)}
+    results = sorted(ctx.out, key=lambda r: (rank[r["id"]], r["file"] or ""))
+    for r in results:
+        r["evidence"] = clean(r["evidence"], ctx.secrets) if r["evidence"] else r["evidence"]
+    meta = {"platforms": platforms, "flows": flows, "evidence": evidence,
+            "sdk_versions": {p: versions[p][0] for p in platforms if versions[p][0]},
+            "latest": {p: latest[p] for p in platforms if latest.get(p)},
+            "guide_commit": CATALOGUE["guide_commit"]}
+    return {"meta": meta, "results": results}
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("repo")
+    ap.add_argument("--latest-android")
+    ap.add_argument("--latest-ios")
+    a = ap.parse_args(argv)
+    latest = {k: v for k, v in (("android", a.latest_android), ("ios", a.latest_ios)) if v}
+    try:
+        out = scan(a.repo, latest)
+    except NoSdkError as e:
+        print(f"audit.py: {e}", file=sys.stderr)
+        return 2
+    print(json.dumps(out, indent=1, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
