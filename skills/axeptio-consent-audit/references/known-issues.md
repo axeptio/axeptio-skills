@@ -54,10 +54,12 @@ Status: `next` = fix in the next release (number not assigned yet) · `unschedul
 | KI-A08 | Brands | ≤ 1.4.1     | Pressing Back twice quickly right after "Let me choose" can leave the choices screen open; nothing is saved                             | unscheduled |
 | KI-A09 | Brands | ≤ 1.4.1     | Unsaved toggles reset if the resolved configuration changes while the choices screen is open                                            | unscheduled |
 
-Upcoming behaviour change (not a defect): from the release after 1.4.1, a Brands illustration with no size draws at 120 dp square instead of full width 180 dp.
+Upcoming behaviour changes (not defects), from the SDK release after 1.4.1:
+
+- A Brands illustration with no size draws at 120 dp square instead of full width 180 dp.
+- Android: reopening the flow skips the permissions step once every permission is answered — [native-android#show-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#show-consent).
+- iOS: `.cookieOnly` reopens only the cookie choices, with no ATT or permission steps; `.all` and `.cookieAndAttOnly` show the ATT pre-screen only while the ATT status is not determined. `.cookieOnly` does not exist in 1.4.1 — [native-ios#show-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#show-consent).
 
 ## Guide gaps (not checkable yet)
 
-| ID    | Topic                                                                                  |
-| ----- | -------------------------------------------------------------------------------------- |
-| GG-01 | When a TCF consent should carry `accept: true`, and what goes in `preferences.vendors` |
+None at the pinned guide commit.
