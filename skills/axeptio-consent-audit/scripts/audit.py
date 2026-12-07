@@ -193,7 +193,7 @@ def detect(repo: Repo):
 
 
 def gradle_variable(repo: Repo, name: str):
-    """Value of a Gradle variable: its last version-like literal (val x = ... "1.4.1"), or gradle.properties."""
+    """Value of a Gradle variable: its last version-like literal (val x = ... "1.5.0"), or gradle.properties."""
     for rel, n, line in repo.grep(rf"\b(?:val|def|var)\s+{re.escape(name)}\b|^\s*{re.escape(name)}\s*=", BUILD):
         found = re.findall(r"\"?(\d+\.\d+(?:\.\d+)?)\"?", line.split("=", 1)[-1])
         if found:

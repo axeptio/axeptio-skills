@@ -4,62 +4,62 @@ Defects on Axeptio's side, as of **2026-12-02**. They are **never user findings*
 
 An item counts as fixed when `GET /mobile/changelog` has a `fix` entry for the same endpoint dated after 2026-12-02, or when the SDK release notes name the fix. Then move it to **Info** as "fixed upstream in <version>" and check whether the app still carries a workaround for it.
 
-Status: `next` = fix in the next release (number not assigned yet) · `unscheduled` = known, no fix planned yet.
+Status: a version (for example `1.5.0`) = fixed in that release · `next` = fix in the next release (number not assigned yet) · `unscheduled` = known, no fix planned yet.
 
 ## Headless API (`/mobile/*`)
 
 | ID    | Flow   | Behaviour an app developer sees                                                                                                                                                                                  | Status      | Applies when / rule                                                                                                                                                                                                                                         |
 | ----- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| KI-01 | Both   | With server events on, the server never emits `cookies:open` for a first-time headless visitor: the consent read answers `200 {"accept":false}`, not `404`                                                       | next        | A missing client `cookies:open` is not a finding; do not tell the developer to add it                                                                                                                                                                       |
-| KI-02 | Both   | Swagger for `POST /mobile/analytics/evts` lists wrong `type` and `source` values, and its example sends `cookies:loaded`, `cookies:open`, `cookies:consent:*`                                                    | next        | Code that copies the Swagger example gets this note, not a finding. Trust the guide's event pages                                                                                                                                                           |
-| KI-03 | Both   | Headless batches reject `app_att_authorized` (`app_att_denied` is accepted)                                                                                                                                      | next        | `app_att_authorized` → this note. Other native-only types stay EVT-03                                                                                                                                                                                       |
+| KI-01 | Both   | With server events on, the server never emits `cookies:open` for a first-time headless visitor: the consent read answers `200 {"accept":false}`, not `404`                                                       | 1.5.0       | A missing client `cookies:open` is not a finding; do not tell the developer to add it                                                                                                                                                                       |
+| KI-02 | Both   | Swagger for `POST /mobile/analytics/evts` lists wrong `type` and `source` values, and its example sends `cookies:loaded`, `cookies:open`, `cookies:consent:*`                                                    | 1.5.0       | Code that copies the Swagger example gets this note, not a finding. Trust the guide's event pages                                                                                                                                                           |
+| KI-03 | Both   | Headless batches reject `app_att_authorized` (`app_att_denied` is accepted)                                                                                                                                      | 1.5.0       | `app_att_authorized` → this note. Other native-only types stay EVT-03                                                                                                                                                                                       |
 | KI-04 | Both   | Swagger marks `service` and `identifier` optional on the consent read; the API requires both (`400`)                                                                                                             | unscheduled | Code missing them is still FLOW-02                                                                                                                                                                                                                          |
 | KI-05 | Both   | Swagger shows `/mobile/auth/me` returning `valid` (it returns `authorized`) and `/mobile/health` without auth (it needs a bearer)                                                                                | unscheduled | Note only                                                                                                                                                                                                                                                   |
 | KI-06 | Brands | `GET /mobile/configurations?lang=`: opt-out screen texts resolve only for en and fr; other languages fall back to English                                                                                        | unscheduled | Note when the app passes another `lang`                                                                                                                                                                                                                     |
 | KI-07 | Brands | Google Consent Mode step texts are served in English for every language except en and fr                                                                                                                         | unscheduled | Note when GCM is on and the app is not en/fr                                                                                                                                                                                                                |
 | KI-08 | TCF    | The back-office "manage cookies" label is ignored; the default text is always served                                                                                                                             | unscheduled | Note only                                                                                                                                                                                                                                                   |
 | KI-09 | TCF    | A project with the legacy boolean Google Consent Mode setting shows Consent Mode off to SDKs, while the web TCF CMP shows it on                                                                                  | unscheduled | Note only                                                                                                                                                                                                                                                   |
-| KI-10 | Brands | With server events on, the outcome event counts every vendor in `preferences.vendors`, `info` step vendors included: a Reject all on a configuration with an `info` step is emitted as `cookies:consent:partial` | unscheduled | The app's configuration has an `info` step and server events are on. Report as Info, never as an app defect — [events#server-emitted-events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/events.md#server-emitted-events) |
+| KI-10 | Brands | With server events on, the outcome event counts every vendor in `preferences.vendors`, `info` step vendors included: a Reject all on a configuration with an `info` step is emitted as `cookies:consent:partial` | unscheduled | The app's configuration has an `info` step and server events are on. Report as Info, never as an app defect — [events#server-emitted-events](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/api-reference/events.md#server-emitted-events) |
 
 ## iOS SDK (`native-ios-sdk`)
 
-`next` = planned 1.5.0.
+`1.5.0` = fixed in SDK 1.5.0.
 
 | ID     | Flow   | Affects | Behaviour                                                                                                                                 | Status      |
 | ------ | ------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| KI-I01 | Brands | ≤ 1.4.1 | Button labels customised in the back office are ignored; built-in texts shown                                                             | next        |
-| KI-I02 | Brands | ≤ 1.4.1 | The welcome screen's top title (small line above the title) is not shown                                                                  | next        |
-| KI-I03 | Brands | ≤ 1.4.1 | The welcome illustration is always full width at 180pt; the configuration's image size is not read                                        | next        |
+| KI-I01 | Brands | ≤ 1.4.1 | Button labels customised in the back office are ignored; built-in texts shown                                                             | 1.5.0       |
+| KI-I02 | Brands | ≤ 1.4.1 | The welcome screen's top title (small line above the title) is not shown                                                                  | 1.5.0       |
+| KI-I03 | Brands | ≤ 1.4.1 | The welcome illustration is always full width at 180pt; the configuration's image size is not read                                        | 1.5.0       |
 | KI-I04 | Brands | ≤ 1.4.1 | A failed consent POST retried later is rebuilt from the vendor list at retry time; renamed or removed vendors can change keys or `accept` | unscheduled |
 | KI-I05 | Brands | 1.4.1   | With Google Consent Mode on, if vendor data fails to load offline, no fail-closed Consent Mode update is sent                             | unscheduled |
-| KI-I06 | TCF    | ≤ 1.4.1 | A partial choice is recorded in Axeptio with `accept: true`; the TC string on the device is correct                                       | next        |
-| KI-I07 | TCF    | 1.4.1   | The consent record carries no per-vendor map and no configuration name                                                                    | next        |
+| KI-I06 | TCF    | ≤ 1.4.1 | A partial choice is recorded in Axeptio with `accept: true`; the TC string on the device is correct                                       | 1.5.0       |
+| KI-I07 | TCF    | 1.4.1   | The consent record carries no per-vendor map and no configuration name                                                                    | 1.5.0       |
 | KI-I08 | TCF    | 1.4.1   | The TC string has no disclosed-vendors segment; consent and legitimate-interest bits are correct                                          | unscheduled |
 | KI-I09 | TCF    | 1.4.1   | German wording "In dieser App" differs from the web CMP                                                                                   | unscheduled |
 | KI-I10 | Both   | 1.4.1   | Apps using both Brands and TCF share one consent timestamp, so TCF renewal and expiry dates can be wrong                                  | unscheduled |
 
 ## Android SDK (`native-android-sdk`)
 
-`next` = the release after 1.4.1.
+`1.5.0` = fixed in SDK 1.5.0.
 
 | ID     | Flow   | Affects     | Behaviour                                                                                                                               | Status      |
 | ------ | ------ | ----------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
-| KI-A01 | TCF    | 1.2.0–1.4.1 | A partial choice is recorded in Axeptio with `accept: true`; the app's consent and `IABTCF_*` keys are correct                          | next        |
-| KI-A02 | TCF    | ≤ 1.4.1     | Consent records from the app list no vendors and no status in the back-office consent registry                                          | next        |
-| KI-A03 | Brands | ≤ 1.4.1     | Button labels customised in the back office are ignored; built-in texts shown                                                           | next        |
-| KI-A04 | Brands | ≤ 1.4.1     | The welcome screen's top title (small line above the title) is not shown                                                                | next        |
+| KI-A01 | TCF    | 1.2.0–1.4.1 | A partial choice is recorded in Axeptio with `accept: true`; the app's consent and `IABTCF_*` keys are correct                          | 1.5.0       |
+| KI-A02 | TCF    | ≤ 1.4.1     | Consent records from the app list no vendors and no status in the back-office consent registry                                          | 1.5.0       |
+| KI-A03 | Brands | ≤ 1.4.1     | Button labels customised in the back office are ignored; built-in texts shown                                                           | 1.5.0       |
+| KI-A04 | Brands | ≤ 1.4.1     | The welcome screen's top title (small line above the title) is not shown                                                                | 1.5.0       |
 | KI-A05 | Both   | ≤ 1.4.1     | Crash (`ActivityNotFoundException`) when a link in the consent screen is tapped on a device with no browser and no Custom Tabs provider | unscheduled |
 | KI-A06 | Brands | 1.4.0–1.4.1 | Google Consent Mode "?" help icon shown, opening an empty link, when the policy URL is empty                                            | unscheduled |
 | KI-A07 | Brands | 1.4.0–1.4.1 | Google Consent Mode "?" help icon keeps light colours in dark mode                                                                      | unscheduled |
 | KI-A08 | Brands | ≤ 1.4.1     | Pressing Back twice quickly right after "Let me choose" can leave the choices screen open; nothing is saved                             | unscheduled |
 | KI-A09 | Brands | ≤ 1.4.1     | Unsaved toggles reset if the resolved configuration changes while the choices screen is open                                            | unscheduled |
 
-Upcoming behaviour changes (not defects), from the SDK release after 1.4.1:
+Behaviour changes (not defects) in SDK 1.5.0:
 
 - A Brands illustration with no size draws at 120 dp square instead of full width 180 dp.
-- Android: reopening the flow skips the permissions step once every permission is answered — [native-android#show-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#show-consent).
-- iOS: `.cookieOnly` reopens only the cookie choices, with no ATT or permission steps; `.all` and `.cookieAndAttOnly` show the ATT pre-screen only while the ATT status is not determined. `.cookieOnly` does not exist in 1.4.1 — [native-ios#show-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#show-consent).
+- Android: reopening the flow skips the permissions step once every permission is answered — [native-android#show-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#show-consent).
+- iOS: `.cookieOnly` reopens only the cookie choices, with no ATT or permission steps; `.all` and `.cookieAndAttOnly` show the ATT pre-screen only while the ATT status is not determined. `.cookieOnly` needs 1.5.0 or later — [native-ios#show-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#show-consent).
 
 ## Guide gaps (not checkable yet)
 
-None at the pinned guide commit.
+None at the pinned guide tag.
