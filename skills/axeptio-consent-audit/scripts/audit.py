@@ -395,27 +395,53 @@ def c_token(cid, plat):
     return run
 
 
-KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)')
+KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*')
+KOTLIN_DECL = re.compile(r"\b(fun|class|object|interface)\s+(\w+)|[{}()=;\n]")
+
+
+def _blank_kotlin(text):
+    out, pos = [], 0
+    while m := KOTLIN_NOISE.search(text, pos):
+        end = m.end()
+        level = 1 if m.group(0) == "/*" else 0
+        while level and end < len(text):
+            step = text[end:end + 2]
+            level += 1 if step == "/*" else -1 if step == "*/" else 0
+            end += 2 if step in ("/*", "*/") else 1
+        out += [text[pos:m.start()], re.sub(r"[^\n]", " ", text[m.start():end])]
+        pos = end
+    return "".join(out) + text[pos:]
 
 
 def _enclosing_fun(lines, n):
-    text = "\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]])
-    text = KOTLIN_NOISE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
-    stack, depth = [], 0
-    for m in re.finditer(r"\bfun\s+(\w+)|[{}]", text):
+    text = _blank_kotlin("\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]]))
+    stack, depth, paren = [], 0, 0
+    for m in KOTLIN_DECL.finditer(text):
+        tok = m.group(0)
         if m.group(1):
-            while stack and not stack[-1][2]:
+            while stack and not stack[-1][4]:
                 stack.pop()
-            stack.append([m.group(1), depth, False])
-        elif m.group(0) == "{":
+            stack.append([m.group(1), m.group(2), depth, paren, False, False])
+        elif tok == "{":
             depth += 1
-            if stack and not stack[-1][2] and depth == stack[-1][1] + 1:
-                stack[-1][2] = True
-        else:
+            if stack and not stack[-1][4] and depth == stack[-1][2] + 1 and paren == stack[-1][3]:
+                stack[-1][4] = True
+        elif tok == "}":
             depth -= 1
-            while stack and stack[-1][2] and depth <= stack[-1][1]:
+            while stack and (depth <= stack[-1][2] if stack[-1][4] else depth < stack[-1][2]):
                 stack.pop()
-    return stack[-1][0] if stack else None
+        elif tok in "()":
+            paren += 1 if tok == "(" else -1
+        elif tok == "=":
+            if stack and stack[-1][0] == "fun" and not stack[-1][4] and paren == stack[-1][3]:
+                stack[-1][5] = True
+        elif stack and stack[-1][5] and not stack[-1][4]:
+            stack.pop()
+    funs = [i for i, e in enumerate(stack) if e[0] == "fun"]
+    if not funs:
+        return None
+    owners = [e[1] for e in stack[:funs[-1]] if e[0] != "fun"]
+    return stack[funs[-1]][1], owners[-1] if owners else None
 
 
 def c_and02(c: Ctx):
@@ -437,10 +463,11 @@ def c_and02(c: Ctx):
         enclosing = _enclosing_fun(c.repo.files[rel], n)
         if not enclosing:
             continue
-        if arel == rel and enclosing == "onCreate":
+        fun, owner = enclosing
+        if arel == rel and fun == "onCreate" and owner == name:
             ok = True
         else:
-            ok = c.repo.has(rf"(?<!fun )(?<!super\.)\b{enclosing}\(", files={arel})
+            ok = c.repo.has(rf"(?<!fun )(?<!super\.)\b{fun}\(", files={arel})
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 

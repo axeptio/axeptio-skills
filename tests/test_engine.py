@@ -291,6 +291,22 @@ class SnippetTest(unittest.TestCase):
                 app = self.README_APP + noise + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n"
                 self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
 
+    def test_fun_inside_nested_block_comment_is_ignored(self):
+        app = (self.README_APP + "        /* outer /* inner */ fun fake() { */\n"
+               + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_expression_body_fun_does_not_enclose_the_next_line(self):
+        app = (self.README_APP + "        tag()\n    }\n}\nfun tag() = \"App\"\n"
+               "val ready = AxeptioSDK.initialize(app) { token = BuildConfig.T }\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_activity_on_create_in_application_file_is_a_finding(self):
+        app = (self.README_APP + "    }\n}\nclass MainActivity : AppCompatActivity() {\n"
+               "    override fun onCreate(b: Bundle?) {\n        super.onCreate(b)\n"
+               "        AxeptioSDK.initialize(application) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 
