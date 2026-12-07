@@ -10,7 +10,7 @@ from _paths import EXPECTED, FIXTURES
 
 import audit
 
-LATEST = {"android": "1.4.1", "ios": "1.4.1"}
+LATEST = {"android": "1.5.0", "ios": "1.5.0"}
 FAKE = "FAKE-DEMO-BEARER-not-a-real-one"
 
 
@@ -66,8 +66,13 @@ class FixtureTest(unittest.TestCase):
         res = audit.scan(FIXTURES / "ios-compliant", LATEST)
         self.assertEqual(res["meta"]["platforms"], ["ios"])
         self.assertEqual(res["meta"]["flows"], ["brands"])
-        self.assertEqual(res["meta"]["sdk_versions"], {"ios": "1.4.1"})
+        self.assertEqual(res["meta"]["sdk_versions"], {"ios": "1.5.0"})
         self.assertTrue(res["meta"]["evidence"]["ios"])
+
+    def test_meta_carries_guide_ref(self):
+        res = audit.scan(FIXTURES / "android-compliant", LATEST)
+        self.assertEqual(res["meta"]["guide_ref"], "v0.2.0")
+        self.assertNotIn("guide_commit", res["meta"])
 
 
 class SnippetTest(unittest.TestCase):
@@ -84,7 +89,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_tcf_flow_makes_tc_string_checks_manual(self):
         got = self.scan({
-            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n',
+            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.5.0") }\n',
             "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nval s = AxeptioService.Publisher\nAxeptioSDK.getTcfTcString { }\n",
         })
         self.assertEqual(got["AND-08"], "manual")
@@ -92,7 +97,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_ios_tcf_and_no_firebase(self):
         got = self.scan({
-            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}',
             "App/A.swift": "import AxeptioSDK\nlet c = LocalConfigurationModel(cookiesConfiguration: .flowType(.tcf))\n",
         })
         self.assertEqual(got["IOS-09"], "manual")
@@ -100,7 +105,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_brands_without_firebase_is_na(self):
         got = self.scan({
-            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n',
+            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.5.0") }\n',
             "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
         })
         self.assertEqual(got["AND-07"], "na:no-google-sdk")
@@ -110,7 +115,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_webview_without_axeptio_token_is_manual(self):
         got = self.scan({
-            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n',
+            "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.5.0") }\n',
             "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\nimport android.webkit.WebView\nfun f(w: WebView) = w.loadUrl(\"https://x\")\n",
         })
         self.assertEqual(got["AND-09"], "manual")
@@ -141,7 +146,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_ios_toolchain_below_minimum(self):
         got = self.scan({
-            "Package.swift": '// swift-tools-version:5.7\nlet p = Package(platforms: [.iOS(.v16)], dependencies: [.package(url: "https://github.com/axeptio/native-ios-sdk.git", from: "1.4.1")])\n',
+            "Package.swift": '// swift-tools-version:5.7\nlet p = Package(platforms: [.iOS(.v16)], dependencies: [.package(url: "https://github.com/axeptio/native-ios-sdk.git", from: "1.5.0")])\n',
             "Sources/A.swift": "import AxeptioSDK\n",
         })
         self.assertEqual(got["VER-03"], "finding:Package.swift")
@@ -155,7 +160,7 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual(got["VER-02"], "finding:Package.resolved")
         self.assertEqual(got["VER-01"], "manual")
 
-    GRADLE = 'dependencies { implementation("io.axeptio:sdk:1.4.1") }\n'
+    GRADLE = 'dependencies { implementation("io.axeptio:sdk:1.5.0") }\n'
 
     def test_ignored_local_secret_is_not_a_finding(self):
         with tempfile.TemporaryDirectory() as d:
@@ -215,7 +220,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_ios_initialize_in_helper_called_from_main(self):
         got = self.scan({
-            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}',
             "App/MyApp.swift": "import SwiftUI\n@main\nstruct MyApp: App {\n    init() { ConsentSetup.start() }\n}\n",
             "App/ConsentSetup.swift": "import AxeptioSDK\nenum ConsentSetup {\n    static func start() {\n        Task { await Axeptio.shared.initialize(with: config) }\n    }\n}\n",
         })
@@ -288,7 +293,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_att_key_only_in_project_metadata_does_not_pass(self):
         got = self.scan({
-            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}',
             "App.xcodeproj/project.pbxproj": "/* NSUserTrackingUsageDescription mentioned in a comment */\n",
             "App/Info.plist": "<plist><dict>\n</dict></plist>\n",
             "App/A.swift": "import AxeptioSDK\n",
@@ -297,7 +302,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_multiline_initialize_permissions_need_usage_keys(self):
         got = self.scan({
-            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}',
             "App/Info.plist": "<plist><dict>\n<key>NSUserTrackingUsageDescription</key><string>x</string>\n</dict></plist>\n",
             "App/A.swift": "import AxeptioSDK\nawait Axeptio.shared.initialize(\n    with: config,\n    permissions: [.camera],\n    onConsentsUpdated: nil\n)\n",
         })
@@ -343,7 +348,7 @@ class SnippetTest(unittest.TestCase):
 
     def test_ios_helper_in_main_file_not_called_at_launch(self):
         got = self.scan({
-            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}',
+            "Package.resolved": '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}',
             "App/MyApp.swift": ("import AxeptioSDK\n@main\nstruct MyApp: App {\n    var body: some Scene { WindowGroup { V() } }\n}\n"
                                 "func startLater() {\n    Task { await Axeptio.shared.initialize(with: c) }\n}\n"),
         })
@@ -373,7 +378,7 @@ class SnippetTest(unittest.TestCase):
         })
         self.assertEqual(got["AUTH-04"], "finding:app/src/App.kt")
 
-    IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.4.1"}}]}'
+    IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}'
 
     def test_ios_toolchain_without_xcode_version_stays_manual(self):
         got = self.scan({
@@ -453,7 +458,7 @@ class CliTest(unittest.TestCase):
     def test_cli_prints_json(self):
         buf = io.StringIO()
         with redirect_stdout(buf):
-            code = audit.main([str(FIXTURES / "ios-compliant"), "--latest-ios", "1.4.1", "--latest-android", "1.4.1"])
+            code = audit.main([str(FIXTURES / "ios-compliant"), "--latest-ios", "1.5.0", "--latest-android", "1.5.0"])
         self.assertEqual(code, 0)
         self.assertEqual(json.loads(buf.getvalue())["meta"]["platforms"], ["ios"])
 
