@@ -270,6 +270,37 @@ class SnippetTest(unittest.TestCase):
         })
         self.assertEqual(got["AND-02"], "finding:app/src/App.kt")
 
+    README_APP = ("import io.axeptio.sdk.AxeptioSDK\nclass App : Application() {\n    override fun onCreate() {\n        super.onCreate()\n"
+                  "        AxeptioSDK.setEventListener(object : AxeptioEventListener {\n"
+                  "            override fun onError(error: AxeptioError) { Log.w(\"App\", error.message) }\n        })\n")
+
+    def and02(self, files):
+        return self.scan({"app/build.gradle.kts": self.GRADLE,
+                          "app/src/main/AndroidManifest.xml": '<application android:name=".App" />\n', **files})["AND-02"]
+
+    def test_readme_listener_before_initialize_in_on_create_passes(self):
+        app = self.README_APP + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_expression_body_fun_above_on_create_is_skipped(self):
+        app = (self.README_APP.replace("class App : Application() {\n", "class App : Application() {\n    fun tag() = \"App\"\n")
+               + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_initialize_in_activity_on_create_is_a_finding(self):
+        self.assertEqual(self.and02({
+            "app/src/App.kt": self.README_APP + "    }\n}\n",
+            "app/src/MainActivity.kt": ("import io.axeptio.sdk.AxeptioSDK\nclass MainActivity : AppCompatActivity() {\n"
+                                        "    override fun onCreate(b: Bundle?) {\n        super.onCreate(b)\n"
+                                        "        AxeptioSDK.initialize(application) { token = BuildConfig.T }\n    }\n}\n"),
+        }), "finding:app/src/MainActivity.kt")
+
+    def test_initialize_after_listener_in_uncalled_function_is_a_finding(self):
+        app = (self.README_APP + "    }\n    fun later() {\n        AxeptioSDK.setEventListener(object : AxeptioEventListener {\n"
+               "            override fun onError(error: AxeptioError) { }\n        })\n"
+               "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
     def test_consent_gate_in_another_file_does_not_pass(self):
         got = self.scan({
             "app/build.gradle.kts": self.GRADLE,

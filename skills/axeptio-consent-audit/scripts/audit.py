@@ -395,6 +395,25 @@ def c_token(cid, plat):
     return run
 
 
+def _enclosing_fun(lines, n):
+    text = "\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]])
+    stack, depth = [], 0
+    for m in re.finditer(r"\bfun\s+(\w+)|[{}]", text):
+        if m.group(1):
+            while stack and not stack[-1][2]:
+                stack.pop()
+            stack.append([m.group(1), depth, False])
+        elif m.group(0) == "{":
+            depth += 1
+            if stack and not stack[-1][2] and depth == stack[-1][1] + 1:
+                stack[-1][2] = True
+        else:
+            depth -= 1
+            while stack and stack[-1][2] and depth <= stack[-1][1]:
+                stack.pop()
+    return stack[-1][0] if stack else None
+
+
 def c_and02(c: Ctx):
     inits = c.repo.grep(r"AxeptioSDK\.initialize\(", {".kt", ".java"})
     if not inits:
@@ -411,14 +430,13 @@ def c_and02(c: Ctx):
         registered = c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"})
         if not registered:
             continue
-        enclosing = [re.search(r"fun\s+(\w+)", l).group(1)
-                     for l in c.repo.files[rel][:n] if re.search(r"\bfun\s+\w+", l)]
+        enclosing = _enclosing_fun(c.repo.files[rel], n)
         if not enclosing:
             continue
-        if arel == rel and enclosing[-1] == "onCreate":
+        if arel == rel and enclosing == "onCreate":
             ok = True
         else:
-            ok = c.repo.has(rf"(?<!fun )\b{enclosing[-1]}\(", files={arel})
+            ok = c.repo.has(rf"(?<!fun )(?<!super\.)\b{enclosing}\(", files={arel})
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
