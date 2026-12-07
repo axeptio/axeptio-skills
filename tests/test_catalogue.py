@@ -88,9 +88,6 @@ class RulesTest(unittest.TestCase):
         self.assertEqual(mapped & RETIRED, set())
 
 
-if __name__ == "__main__":
-    unittest.main()
-
 
 class KnownIssuesTest(unittest.TestCase):
     TEXT = (REFERENCES / "known-issues.md").read_text()
@@ -111,3 +108,7 @@ class KnownIssuesTest(unittest.TestCase):
         # The guide is pinned by commit (guide_commit), not by tag.
         for f in REFERENCES.glob("*.md"):
             self.assertNotRegex(f.read_text(), r"(?i)guide tag", f.name)
+
+
+if __name__ == "__main__":
+    unittest.main()
