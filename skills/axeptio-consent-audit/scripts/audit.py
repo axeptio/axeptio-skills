@@ -338,7 +338,7 @@ def _ios_debug_guarded(lines, idx) -> bool:
     return depth_debug
 
 
-AUTH04_NOT_SHIPPED = r"/debug/|(?:^|/)src/(?:test|androidTest)[A-Za-z]*/|(?:^|/)src/[a-z][A-Za-z]*Debug/"
+AUTH04_NOT_SHIPPED = r"/debug/|(?:^|/)src/(?:test|androidTest)[A-Za-z0-9_]*/|(?:^|/)src/[a-z][A-Za-z0-9_]*Debug/"
 
 
 def c_auth04(c: Ctx):

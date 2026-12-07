@@ -376,7 +376,7 @@ class SnippetTest(unittest.TestCase):
     STAGING = "import io.axeptio.sdk.AxeptioSDK\nval e = AxeptioEnvironment.Staging\n"
 
     def test_auth04_ignores_test_source_sets(self):
-        for folder in ("test", "testDebug", "testRelease", "androidTest", "androidTestDebug"):
+        for folder in ("test", "testDebug", "testRelease", "androidTest", "androidTestDebug", "testMinApi24Debug"):
             with self.subTest(folder=folder):
                 got = self.scan({
                     "app/build.gradle.kts": self.GRADLE,
@@ -385,11 +385,13 @@ class SnippetTest(unittest.TestCase):
                 self.assertEqual(got["AUTH-04"], "pass")
 
     def test_auth04_flavour_debug_source_set_is_debug_only(self):
-        got = self.scan({
-            "app/build.gradle.kts": self.GRADLE,
-            "app/src/freeDebug/kotlin/Env.kt": self.STAGING,
-        })
-        self.assertEqual(got["AUTH-04"], "pass")
+        for folder in ("freeDebug", "minApi24Debug", "free_v2Debug"):
+            with self.subTest(folder=folder):
+                got = self.scan({
+                    "app/build.gradle.kts": self.GRADLE,
+                    f"app/src/{folder}/kotlin/Env.kt": self.STAGING,
+                })
+                self.assertEqual(got["AUTH-04"], "pass")
 
     def test_auth04_fires_in_main_and_release_without_guard(self):
         for folder in ("main", "release"):
