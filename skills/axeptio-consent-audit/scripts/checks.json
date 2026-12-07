@@ -1,5 +1,5 @@
 {
- "guide_ref": "v0.2.0",
+ "guide_commit": "117ad2d",
  "checks": [
   {
    "id": "VER-01",
@@ -12,7 +12,7 @@
    "severity": "HIGH if a major behind, else MEDIUM",
    "check": "SDK version in use vs latest stable",
    "expected": "Latest stable release",
-   "guide": "[native-ios#install](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#install) · [native-android#install](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#install)"
+   "guide": "[native-ios#install](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#install) · [native-android#install](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#install)"
   },
   {
    "id": "VER-02",
@@ -25,7 +25,7 @@
    "severity": "MEDIUM",
    "check": "Floating requirement: `+`, `latest.release`, SPM `branch:`",
    "expected": "Pinned version or SPM \"Up to Next Major\" from a release",
-   "guide": "[native-ios#install](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#install) · [native-android#install](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#install)"
+   "guide": "[native-ios#install](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#install) · [native-android#install](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#install)"
   },
   {
    "id": "VER-03",
@@ -38,7 +38,7 @@
    "severity": "HIGH",
    "check": "Toolchain",
    "expected": "iOS 17.0+, Xcode 16+, Swift 5.9+ · Android `minSdk 33`, `compileSdk 36`+, JDK 21, Kotlin 2.2+",
-   "guide": "[native-ios#requirements](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#requirements) · [native-android#requirements](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#requirements)"
+   "guide": "[native-ios#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#requirements) · [native-android#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#requirements)"
   },
   {
    "id": "VER-06",
@@ -51,7 +51,7 @@
    "severity": "INFO",
    "check": "SDK version in the affected range of an entry in [known-issues.md](./known-issues.md)",
    "expected": "Not a finding: list the known issue and its fix version under **Known issues**",
-   "guide": "[native-ios#versions](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#versions) · [native-android#versions](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#versions)"
+   "guide": "[native-ios#versions](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#versions) · [native-android#versions](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#versions)"
   },
   {
    "id": "AUTH-02",
@@ -64,7 +64,7 @@
    "severity": "BLOCKER",
    "check": "Bearer value in URL, query string, `console.log`/`print`/`Log.`/analytics/crash payloads",
    "expected": "Bearer only in the `Authorization` header; never logged",
-   "guide": "[authentication#secure-storage-recommendations](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/getting-started/authentication.md#secure-storage-recommendations)"
+   "guide": "[authentication#secure-storage-recommendations](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/authentication.md#secure-storage-recommendations)"
   },
   {
    "id": "AUTH-03",
@@ -77,7 +77,7 @@
    "severity": "HIGH",
    "check": "Bearer stored with AsyncStorage, SharedPreferences, `UserDefaults`, `PlayerPrefs`, localStorage",
    "expected": "Keychain / Keystore / platform secure storage, or a backend proxy",
-   "guide": "[authentication#secure-storage-recommendations](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/getting-started/authentication.md#secure-storage-recommendations)"
+   "guide": "[authentication#secure-storage-recommendations](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/authentication.md#secure-storage-recommendations)"
   },
   {
    "id": "AUTH-04",
@@ -90,7 +90,7 @@
    "severity": "HIGH",
    "check": "`staging-api.axeptio.tech`, `AxeptioEnvironment.Staging`, `.staging` reachable in release config",
    "expected": "Staging only in debug builds; one token per environment",
-   "guide": "[onboarding#5-go-live](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/getting-started/onboarding.md#5-go-live)"
+   "guide": "[onboarding#5-go-live](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/onboarding.md#5-go-live)"
   },
   {
    "id": "FLOW-06",
@@ -103,7 +103,7 @@
    "severity": "MEDIUM",
    "check": "A settings / privacy entry that reopens consent",
    "expected": "Permanent \"Manage consent\" entry reopens the steps with stored choices set",
-   "guide": "[screens#manage-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/ui/screens.md#manage-consent)"
+   "guide": "[screens#manage-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#manage-consent)"
   },
   {
    "id": "EVT-07",
@@ -116,7 +116,7 @@
    "severity": "MEDIUM",
    "check": "Consent or analytics events the app sends itself (`/mobile/events`, `cookies:*` event names) next to the SDK",
    "expected": "None: the SDK sends the events; copies sent by the app are counted twice",
-   "guide": "[native-android#events](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#events) · [native-ios#events](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#events)"
+   "guide": "[native-android#events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#events) · [native-ios#events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#events)"
   },
   {
    "id": "STO-06",
@@ -129,7 +129,7 @@
    "severity": "HIGH",
    "check": "Vendor SDK start/stop wired to consent",
    "expected": "Vendor SDK started only when on; stopped immediately when switched off",
-   "guide": "[screens#manage-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/ui/screens.md#manage-consent)"
+   "guide": "[screens#manage-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/screens.md#manage-consent)"
   },
   {
    "id": "A11Y-01",
@@ -142,7 +142,7 @@
    "severity": "HIGH",
    "check": "Backdrop / outside-tap dismiss of the banner (`onBackdropPress`, `dismissible`, `setCanceledOnTouchOutside(true)`)",
    "expected": "Banner never closes without recording a choice",
-   "guide": "[accessibility#1-consent-banner-first-layer](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/ui/accessibility.md#1-consent-banner-first-layer)"
+   "guide": "[accessibility#1-consent-banner-first-layer](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/accessibility.md#1-consent-banner-first-layer)"
   },
   {
    "id": "A11Y-02",
@@ -155,7 +155,7 @@
    "severity": "HIGH",
    "check": "Style of Accept all vs. Reject all",
    "expected": "Same size, contrast and weight; Reject all reachable without scrolling",
-   "guide": "[accessibility#2-action-buttons-accept-all-reject-all-save-my-choices](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/ui/accessibility.md#2-action-buttons-accept-all-reject-all-save-my-choices)"
+   "guide": "[accessibility#2-action-buttons-accept-all-reject-all-save-my-choices](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/accessibility.md#2-action-buttons-accept-all-reject-all-save-my-choices)"
   },
   {
    "id": "A11Y-03",
@@ -168,7 +168,7 @@
    "severity": "MEDIUM",
    "check": "Accessibility props on consent controls (`accessibilityRole`, `accessibilityLabel`, `.isHeader`, `semantics { heading() }`, `Toggle(title,…)`)",
    "expected": "Present on title, switches and buttons; none at all is a finding",
-   "guide": "[accessibility#platform-implementation](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/ui/accessibility.md#platform-implementation)"
+   "guide": "[accessibility#platform-implementation](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/accessibility.md#platform-implementation)"
   },
   {
    "id": "A11Y-04",
@@ -181,7 +181,7 @@
    "severity": "MEDIUM (LOW for the fallback)",
    "check": "Vendor row label",
    "expected": "Reads vendor `title`; falling back to `name` when `title` is missing is LOW, otherwise MEDIUM",
-   "guide": "[accessibility#4-vendor-row](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/ui/accessibility.md#4-vendor-row)"
+   "guide": "[accessibility#4-vendor-row](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/accessibility.md#4-vendor-row)"
   },
   {
    "id": "A11Y-05",
@@ -194,7 +194,7 @@
    "severity": "HIGH",
    "check": "Initial state of optional switches",
    "expected": "Off by default",
-   "guide": "[accessibility#3-purpose-step-and-progress](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/ui/accessibility.md#3-purpose-step-and-progress)"
+   "guide": "[accessibility#3-purpose-step-and-progress](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/accessibility.md#3-purpose-step-and-progress)"
   },
   {
    "id": "A11Y-06",
@@ -207,7 +207,7 @@
    "severity": "HIGH",
    "check": "Consent and legitimate-interest controls",
    "expected": "Separate, clearly named controls",
-   "guide": "[accessibility#10-tcf-purpose-and-vendor-list](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/ui/accessibility.md#10-tcf-purpose-and-vendor-list)"
+   "guide": "[accessibility#10-tcf-purpose-and-vendor-list](https://github.com/axeptio/headless-cmp-client/blob/master/docs/ui/accessibility.md#10-tcf-purpose-and-vendor-list)"
   },
   {
    "id": "AND-01",
@@ -219,7 +219,7 @@
    "severity": "BLOCKER",
    "check": "`AxeptioSDK.initialize { token = ... }`",
    "expected": "From `BuildConfig` fed by an uncommitted property or a server, not a literal",
-   "guide": "[native-android#initialise](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#initialise)",
+   "guide": "[native-android#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#initialise)",
    "refines": "AUTH-01"
   },
   {
@@ -232,7 +232,7 @@
    "severity": "HIGH",
    "check": "Where `initialize` runs",
    "expected": "`Application.onCreate()`, class registered as `android:name` in the manifest; once",
-   "guide": "[native-android#initialise](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#initialise)"
+   "guide": "[native-android#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#initialise)"
   },
   {
    "id": "AND-03",
@@ -244,7 +244,7 @@
    "severity": "HIGH",
    "check": "`consentStatusFlow` collection and `showConsentFlow`",
    "expected": "Collected with `repeatOnLifecycle(STARTED)`; flow shown on `Ready(shouldDisplayConsents = true)`",
-   "guide": "[native-android#show-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#show-consent)"
+   "guide": "[native-android#show-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#show-consent)"
   },
   {
    "id": "AND-04",
@@ -256,7 +256,7 @@
    "severity": "HIGH",
    "check": "`targetService` / `configId`",
    "expected": "`Brands` or `Publisher` (TCF) matching the intended flow",
-   "guide": "[native-android#initialise](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#initialise)"
+   "guide": "[native-android#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#initialise)"
   },
   {
    "id": "AND-05",
@@ -268,7 +268,7 @@
    "severity": "MEDIUM",
    "check": "`ConfigFetchFailed` handling",
    "expected": "`shutdown()` then `initialize()` to retry; error read in `onError`",
-   "guide": "[native-android#troubleshooting](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#troubleshooting)"
+   "guide": "[native-android#troubleshooting](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#troubleshooting)"
   },
   {
    "id": "AND-06",
@@ -280,7 +280,7 @@
    "severity": "MEDIUM",
    "check": "Sign-out path",
    "expected": "`clearConsentData()` from a coroutine",
-   "guide": "[native-android#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#read-and-share-consent)",
+   "guide": "[native-android#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#read-and-share-consent)",
    "refines": "STO-05"
   },
   {
@@ -293,7 +293,7 @@
    "severity": "HIGH",
    "check": "Google Consent Mode",
    "expected": "Firebase defaults denied in `AndroidManifest.xml`; `onGoogleConsentModeUpdate` → `Firebase.analytics.setConsent`",
-   "guide": "[native-android#google-consent-mode-v2](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#google-consent-mode-v2)",
+   "guide": "[native-android#google-consent-mode-v2](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#google-consent-mode-v2)",
    "refines": "STO-07"
   },
   {
@@ -306,7 +306,7 @@
    "severity": "MEDIUM",
    "check": "TC string consumption",
    "expected": "`getTcfTcString` / `IABTCF_*` keys, not a custom copy",
-   "guide": "[native-android#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#read-and-share-consent)",
+   "guide": "[native-android#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#read-and-share-consent)",
    "refines": "STO-08"
   },
   {
@@ -319,7 +319,7 @@
    "severity": "MEDIUM",
    "check": "Web pages opened with consent",
    "expected": "Token from `getAxeptioToken` appended as `axeptio_token`; run the WebView overlay",
-   "guide": "[native-android#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#read-and-share-consent)"
+   "guide": "[native-android#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#read-and-share-consent)"
   },
   {
    "id": "AND-10",
@@ -331,7 +331,7 @@
    "severity": "LOW",
    "check": "`resourceConfigurations` / `localeFilters`",
    "expected": "Locales the consent flow needs are kept",
-   "guide": "[native-android#troubleshooting](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#troubleshooting)"
+   "guide": "[native-android#troubleshooting](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#troubleshooting)"
   },
   {
    "id": "AND-11",
@@ -343,7 +343,7 @@
    "severity": "MEDIUM",
    "check": "Runtime permissions passed to the SDK",
    "expected": "Each one declared in `AndroidManifest.xml`",
-   "guide": "[native-android#install](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#install)"
+   "guide": "[native-android#install](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#install)"
   },
   {
    "id": "AND-12",
@@ -355,7 +355,7 @@
    "severity": "LOW",
    "check": "`setEventListener` `onError`",
    "expected": "Implemented (logged)",
-   "guide": "[native-android#events](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-android.md#events)"
+   "guide": "[native-android#events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#events)"
   },
   {
    "id": "IOS-01",
@@ -367,7 +367,7 @@
    "severity": "BLOCKER",
    "check": "`LocalConfigurationModel(... authToken:)`",
    "expected": "Loaded from build configuration or a server, not a literal",
-   "guide": "[native-ios#initialise](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#initialise)",
+   "guide": "[native-ios#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#initialise)",
    "refines": "AUTH-01"
   },
   {
@@ -380,7 +380,7 @@
    "severity": "HIGH",
    "check": "Calls to `Axeptio.shared.initialize`",
    "expected": "Called once, early (app `init()` / launch)",
-   "guide": "[native-ios#initialise](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#initialise)"
+   "guide": "[native-ios#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#initialise)"
   },
   {
    "id": "IOS-03",
@@ -392,7 +392,7 @@
    "severity": "HIGH",
    "check": "Presentation of `makeConsentFlow` / `presentConsentFlow`",
    "expected": "Gated on `shouldDisplayConsents` or `consentStatus` `.ready(true)`, after `initialize`",
-   "guide": "[native-ios#show-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#show-consent)"
+   "guide": "[native-ios#show-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#show-consent)"
   },
   {
    "id": "IOS-04",
@@ -404,7 +404,7 @@
    "severity": "HIGH",
    "check": "`cookiesConfiguration`",
    "expected": "`.flowType(.brands)` / `.flowType(.tcf)` or `.configId(...)` matching the project's intended flow",
-   "guide": "[native-ios#initialise](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#initialise)"
+   "guide": "[native-ios#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#initialise)"
   },
   {
    "id": "IOS-05",
@@ -416,7 +416,7 @@
    "severity": "HIGH",
    "check": "`NSUserTrackingUsageDescription` in `Info.plist`; camera/microphone keys if those permissions are passed",
    "expected": "Present",
-   "guide": "[native-ios#install](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#install)"
+   "guide": "[native-ios#install](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#install)"
   },
   {
    "id": "IOS-06",
@@ -428,7 +428,7 @@
    "severity": "MEDIUM",
    "check": "`onError` handler and `.configFetchFailed` handling",
    "expected": "Errors logged; `initialize` called again to retry",
-   "guide": "[native-ios#show-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#show-consent)"
+   "guide": "[native-ios#show-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#show-consent)"
   },
   {
    "id": "IOS-07",
@@ -440,7 +440,7 @@
    "severity": "MEDIUM",
    "check": "Sign-out path",
    "expected": "`Axeptio.shared.clearConsentData()`",
-   "guide": "[native-ios#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#read-and-share-consent)",
+   "guide": "[native-ios#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#read-and-share-consent)",
    "refines": "STO-05"
   },
   {
@@ -453,7 +453,7 @@
    "severity": "HIGH",
    "check": "Google Consent Mode",
    "expected": "Firebase defaults denied in `Info.plist`; `onGoogleConsentModeUpdate` forwards to `Analytics.setConsent`",
-   "guide": "[native-ios#google-consent-mode-v2](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#google-consent-mode-v2)",
+   "guide": "[native-ios#google-consent-mode-v2](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#google-consent-mode-v2)",
    "refines": "STO-07"
   },
   {
@@ -466,7 +466,7 @@
    "severity": "MEDIUM",
    "check": "TC string consumption",
    "expected": "Vendors read `IABTCF_*` / `Axeptio.shared.tcString`, not a custom copy",
-   "guide": "[native-ios#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#read-and-share-consent)",
+   "guide": "[native-ios#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#read-and-share-consent)",
    "refines": "STO-08"
   },
   {
@@ -479,7 +479,7 @@
    "severity": "MEDIUM",
    "check": "Web pages opened with consent",
    "expected": "`axeptioToken` appended as `axeptio_token`; run the WebView overlay",
-   "guide": "[native-ios#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#read-and-share-consent)"
+   "guide": "[native-ios#read-and-share-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#read-and-share-consent)"
   },
   {
    "id": "IOS-11",
@@ -491,7 +491,7 @@
    "severity": "LOW",
    "check": "Localisations of the app",
    "expected": "App declares each language the consent flow must show",
-   "guide": "[native-ios#troubleshooting](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/native-ios.md#troubleshooting)"
+   "guide": "[native-ios#troubleshooting](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#troubleshooting)"
   },
   {
    "id": "WV-01",
@@ -504,7 +504,7 @@
    "severity": "BLOCKER",
    "check": "Value appended as `axeptio_token`",
    "expected": "The consent token; never the bearer token",
-   "guide": "[webview-consent-sharing#how-it-works](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/webview-consent-sharing.md#how-it-works)"
+   "guide": "[webview-consent-sharing#how-it-works](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#how-it-works)"
   },
   {
    "id": "WV-02",
@@ -517,7 +517,7 @@
    "severity": "HIGH",
    "check": "Token used in the URL",
    "expected": "Same stored token the consent was submitted under; not freshly generated",
-   "guide": "[webview-consent-sharing#the-one-rule-reuse-the-same-token](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/webview-consent-sharing.md#the-one-rule-reuse-the-same-token)"
+   "guide": "[webview-consent-sharing#the-one-rule-reuse-the-same-token](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#the-one-rule-reuse-the-same-token)"
   },
   {
    "id": "WV-03",
@@ -530,7 +530,7 @@
    "severity": "HIGH",
    "check": "Environment, collection, `configId` behind the shared consent",
    "expected": "Production host, `cookies` collection, same `configId` as the page's widget",
-   "guide": "[webview-consent-sharing#requirements](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/webview-consent-sharing.md#requirements)"
+   "guide": "[webview-consent-sharing#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#requirements)"
   },
   {
    "id": "WV-04",
@@ -543,7 +543,7 @@
    "severity": "LOW",
    "check": "URL building",
    "expected": "Existing `axeptio_token` replaced; query and fragment kept; value URL-encoded",
-   "guide": "[webview-consent-sharing#building-the-url](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/webview-consent-sharing.md#building-the-url)"
+   "guide": "[webview-consent-sharing#building-the-url](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#building-the-url)"
   },
   {
    "id": "WV-05",
@@ -556,7 +556,7 @@
    "severity": "LOW",
    "check": "Logging of the tokenised URL",
    "expected": "Token masked",
-   "guide": "[webview-consent-sharing#how-it-works](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/webview-consent-sharing.md#how-it-works)"
+   "guide": "[webview-consent-sharing#how-it-works](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#how-it-works)"
   },
   {
    "id": "WV-06",
@@ -569,7 +569,7 @@
    "severity": "MEDIUM",
    "check": "Web page listening for consent",
    "expected": "`window._axcb` with `cookies:complete` / `ready`; no `axeptio:init` listener",
-   "guide": "[webview-consent-sharing#listening-for-consent-inside-the-web-page](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/webview-consent-sharing.md#listening-for-consent-inside-the-web-page)"
+   "guide": "[webview-consent-sharing#listening-for-consent-inside-the-web-page](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#listening-for-consent-inside-the-web-page)"
   }
  ]
 }

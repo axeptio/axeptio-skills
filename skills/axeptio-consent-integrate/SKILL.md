@@ -7,7 +7,7 @@ description: Integrate Axeptio consent into an app, step by step, following the 
 
 **Goal:** a working Axeptio consent integration in the user's codebase. It is verified on staging, then checked with the audit skill.
 
-**Source of truth:** the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/v0.2.0/docs). Read each linked section before you write code, and follow it. Do not invent API shapes. This skill targets mobile API 0.28.0, SDK 1.5.0 and guide v0.2.0. `/mobile/*` changes in place: before you start, fetch the changelog from both hosts (`https://staging-api.axeptio.tech/mobile/changelog` and `https://headless-api.axeptio.tech/mobile/changelog`). Build for what staging serves, and stay compatible with what production serves.
+**Source of truth:** the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/master/docs). Read each linked section before you write code, and follow it. Do not invent API shapes. This skill targets mobile API 0.28.0, SDK 1.5.0 and guide commit `117ad2d`. `/mobile/*` changes in place: before you start, fetch the changelog from both hosts (`https://staging-api.axeptio.tech/mobile/changelog` and `https://headless-api.axeptio.tech/mobile/changelog`). Build for what staging serves, and stay compatible with what production serves.
 
 **Rules:**
 
@@ -34,7 +34,7 @@ Read the build files: `Package.swift` / `*.xcodeproj`, `build.gradle(.kts)`, `pa
 
 ## 2. Prerequisites
 
-Confirm the project, bearer token and configuration exist: [onboarding](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/getting-started/onboarding.md) and [credentials](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/getting-started/credentials.md). Have the user run `GET /mobile/auth/me` on staging. Never ask them to paste the token into the chat.
+Confirm the project, bearer token and configuration exist: [onboarding](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/onboarding.md) and [credentials](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/credentials.md). Have the user run `GET /mobile/auth/me` on staging. Never ask them to paste the token into the chat.
 
 ## 3. Resolve the SDK version (SDK paths)
 
@@ -47,8 +47,8 @@ Open `references/platforms.md`, go to the section for the path, and run its step
 ## 5. Verify
 
 1. Build and run a debug build against staging.
-2. Run the guide's [verify on staging](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/getting-started/consent-workflow.md#verify-on-staging) sequence (headless), or the SDK's show / accept / reject / reopen cycle (SDK).
-3. For `webview`, run [verifying it works](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/guides/webview-consent-sharing.md#verifying-it-works) on a **production** test install. The web widget only reads production consents.
+2. Run the guide's [verify on staging](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/consent-workflow.md#verify-on-staging) sequence (headless), or the SDK's show / accept / reject / reopen cycle (SDK).
+3. For `webview`, run [verifying it works](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/webview-consent-sharing.md#verifying-it-works) on a **production** test install. The web widget only reads production consents.
 4. Run the `axeptio-consent-audit` skill. Its first run creates `axeptio-consent-audit.md`; commit that file. Fix every BLOCKER and HIGH finding, and re-run the audit until they show `FIXED`.
 
 ## 6. Summarise
@@ -60,4 +60,4 @@ Give the user:
 - the files changed;
 - where each placeholder must be filled in;
 - every **guide gap** you hit, with the choice you made (the user can confirm it with Axeptio);
-- what is left to verify by hand (accessibility, go-live on production per [onboarding](https://github.com/axeptio/headless-cmp-client/blob/v0.2.0/docs/getting-started/onboarding.md#5-go-live)).
+- what is left to verify by hand (accessibility, go-live on production per [onboarding](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/onboarding.md#5-go-live)).

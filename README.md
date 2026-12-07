@@ -7,11 +7,11 @@ Agent Skills published by Axeptio for developers who integrate Axeptio consent i
 | [`axeptio-consent-integrate`](skills/axeptio-consent-integrate/) | Add Axeptio consent to an app, step by step: native iOS/Android SDK, or the headless API from native, React Native, Flutter, Unity; Brands or IAB TCF; WebView sharing               |
 | [`axeptio-consent-audit`](skills/axeptio-consent-audit/)         | Audit an existing integration and write a tracked report (`axeptio-consent-audit.md`) with stable finding IDs, severities, `file:line` and guide links; re-run to see what was fixed |
 
-Both skills point to the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/v0.2.0/docs) for every step and check. They do not copy it.
+Both skills point to the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/master/docs) for every step and check. They do not copy it.
 
 ## Versions
 
-The skills target mobile API **0.28.0**, native SDK **1.5.0** and guide **v0.2.0** (the `guide_ref` in `skills/axeptio-consent-audit/scripts/checks.json`; every guide link is pinned to that tag). The `/mobile/*` API is unversioned and changes in place, so check `GET https://headless-api.axeptio.tech/mobile/changelog` before you rely on a detail. The audit resolves the latest SDK and API versions live, and warns when the skill is behind them.
+The skills target mobile API **0.28.0**, native SDK **1.5.0** against guide commit `117ad2d` (the `guide_commit` in `skills/axeptio-consent-audit/scripts/checks.json`). The `/mobile/*` API is unversioned and changes in place, so check `GET https://headless-api.axeptio.tech/mobile/changelog` before you rely on a detail. The audit resolves the latest SDK and API versions live, and warns when the skill is behind them.
 
 ## Install
 
@@ -62,7 +62,7 @@ The native SDK checks of the audit run in `skills/axeptio-consent-audit/scripts/
 python3 -m unittest discover -s tests
 ```
 
-CI also enforces coverage (lines, statements and functions ≥ 90%, branches ≥ 85%) and checks every guide link against the guide checked out at `guide_ref`. A link to `master` or to any other ref fails.
+CI also enforces coverage (lines, statements and functions ≥ 90%, branches ≥ 85%) and checks every guide link against the pinned guide commit.
 
 ## License
 

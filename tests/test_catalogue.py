@@ -8,6 +8,7 @@ import audit
 
 
 RETIRED = {"HDR-11"}  # MSK-531: production runs mobile API 0.28.0, which infers the OS from userAgent.
+GUIDE_COMMIT = "117ad2d"  # MSK-531: headless-cmp-client master after PR #22 (SDK 1.5.0, API 0.28.0).
 GUIDE_LINK = re.compile(r"https://github\.com/axeptio/headless-cmp-client/(?:blob|tree)/([^/\s)#>\"]+)")
 
 
@@ -32,20 +33,19 @@ class CatalogueTest(unittest.TestCase):
     def test_every_check_has_an_implementation(self):
         self.assertEqual(set(audit.CHECKS), set(self.ids))
 
-    def test_guide_is_pinned_by_tag(self):
+    def test_guide_is_pinned_by_commit(self):
         catalogue = json.loads((SCRIPTS / "checks.json").read_text())
-        self.assertNotIn("guide_commit", catalogue)
-        self.assertRegex(catalogue["guide_ref"], r"^v\d+\.\d+\.\d+$")
+        self.assertNotIn("guide_ref", catalogue)
+        self.assertEqual(catalogue["guide_commit"], GUIDE_COMMIT)
 
-    def test_sections_snapshot_names_the_same_guide_ref(self):
+    def test_sections_snapshot_names_the_same_guide_commit(self):
         sections = json.loads((TESTS / "guide-sections.json").read_text())
-        self.assertNotIn("guide_commit", sections)
-        self.assertEqual(sections["guide_ref"], json.loads((SCRIPTS / "checks.json").read_text())["guide_ref"])
+        self.assertNotIn("guide_ref", sections)
+        self.assertEqual(sections["guide_commit"], GUIDE_COMMIT)
 
-    def test_checks_link_the_guide_at_guide_ref(self):
-        ref = json.loads((SCRIPTS / "checks.json").read_text())["guide_ref"]
+    def test_checks_link_the_guide_on_master(self):
         for c in self.checks:
-            self.assertEqual(set(GUIDE_LINK.findall(c["guide"])), {ref}, c["id"])
+            self.assertEqual(set(GUIDE_LINK.findall(c["guide"])), {"master"}, c["id"])
 
     def test_retired_ids_are_not_reused(self):
         self.assertEqual(RETIRED & set(self.ids), set())
