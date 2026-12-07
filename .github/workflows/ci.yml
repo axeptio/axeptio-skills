@@ -38,11 +38,15 @@ jobs:
         run: python .github/scripts/function_coverage.py coverage.json --fail-under 90
       - name: Plugin manifest is valid JSON
         run: python -m json.tool .claude-plugin/marketplace.json > /dev/null
-      - name: Check out the guide at the pinned commit
+      # guide_ref in checks.json is the single source of truth for the guide version.
+      - name: Read the pinned guide ref
+        id: guide
+        run: echo "ref=$(python -c 'import json; print(json.load(open("skills/axeptio-consent-audit/scripts/checks.json"))["guide_ref"])')" >> "$GITHUB_OUTPUT"
+      - name: Check out the guide at guide_ref
         uses: actions/checkout@v4
         with:
           repository: axeptio/headless-cmp-client
-          ref: 62ed809f7fd811394efe27e66769fb43635bf6d2
+          ref: ${{ steps.guide.outputs.ref }}
           path: .guide
       - name: Guide links resolve and guide sections match the rules snapshot
         run: python .github/scripts/check_links.py .guide --sections tests/guide-sections.json
