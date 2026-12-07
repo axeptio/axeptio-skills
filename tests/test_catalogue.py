@@ -90,3 +90,24 @@ class RulesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class KnownIssuesTest(unittest.TestCase):
+    TEXT = (REFERENCES / "known-issues.md").read_text()
+
+    def section(self, title):
+        part = self.TEXT.split(f"## {title}", 1)[1]
+        return part.split("\n## ", 1)[0]
+
+    def test_headless_api_statuses_are_api_versions(self):
+        # MSK-531: a /mobile/* fix ships in a mobile API release (0.x), never in an SDK release.
+        rows = [r for r in self.section("Headless API").splitlines() if re.match(r"^\| KI-\d", r)]
+        self.assertTrue(rows)
+        for row in rows:
+            status = [c.strip() for c in row.strip("|").split("|")][3]
+            self.assertRegex(status, r"^(0\.\d+\.\d+|next|unscheduled)$", row[:12])
+
+    def test_references_never_name_a_guide_tag(self):
+        # The guide is pinned by commit (guide_commit), not by tag.
+        for f in REFERENCES.glob("*.md"):
+            self.assertNotRegex(f.read_text(), r"(?i)guide tag", f.name)
