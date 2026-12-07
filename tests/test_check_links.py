@@ -1,9 +1,11 @@
 """Tests for .github/scripts/check_links.py: guide links must resolve and name the pinned guide_ref."""
 import importlib.util
+import io
 import json
 import pathlib
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 
 from _paths import ROOT, SCRIPTS
 
@@ -63,9 +65,12 @@ class CheckLinksTest(unittest.TestCase):
             (check_links.ROOT / "skills").mkdir()
             (check_links.ROOT / "skills" / "x.md").write_text(f"[i]({BASE}/blob/master/docs/guides/native-ios.md)\n")
             (check_links.ROOT / "README.md").write_text("no links\n")
-            self.assertEqual(check_links.main([str(self.guide)]), 1)
+            with redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(check_links.main([str(self.guide)]), 1)
+            self.assertIn("links ref master", out.getvalue())
             (check_links.ROOT / "skills" / "x.md").write_text(f"[i]({BASE}/blob/{REF}/docs/guides/native-ios.md)\n")
-            self.assertEqual(check_links.main([str(self.guide)]), 0)
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(check_links.main([str(self.guide)]), 0)
         finally:
             check_links.ROOT = original
 

@@ -1,6 +1,6 @@
 [versions]
 kotlin = "2.2.0"
-axeptio = "1.4.1"
+axeptio = "1.5.0"
 
 [libraries]
 axeptio-sdk = { module = "io.axeptio:sdk", version.ref = "axeptio" }

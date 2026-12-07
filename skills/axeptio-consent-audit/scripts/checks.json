@@ -1,5 +1,5 @@
 {
- "guide_commit": "62ed809",
+ "guide_ref": "v0.2.0",
  "checks": [
   {
    "id": "VER-01",

@@ -702,7 +702,7 @@ def scan(root, latest: dict) -> dict:
     meta = {"platforms": platforms, "flows": flows, "evidence": evidence,
             "sdk_versions": {p: versions[p][0] for p in platforms if versions[p][0]},
             "latest": {p: latest[p] for p in platforms if latest.get(p)},
-            "guide_commit": CATALOGUE["guide_commit"]}
+            "guide_ref": CATALOGUE["guide_ref"]}
     return {"meta": meta, "results": results}
 
 

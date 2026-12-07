@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Check every guide link in the skills against a checkout of headless-cmp-client.
 
-A link https://github.com/axeptio/headless-cmp-client/blob/master/docs/<path>#<anchor>
-must name an existing file and, when it has an anchor, a heading of that file.
+A link https://github.com/axeptio/headless-cmp-client/blob/<guide_ref>/docs/<path>#<anchor>
+(or /tree/<guide_ref>/...) must name the pinned guide_ref from checks.json, an existing
+file and, when it has an anchor, a heading of that file. A link to master, or to any
+other ref, fails: the checkout is at guide_ref, so only that ref is verified.
 With --sections, also asserts that the native guides' sections are exactly the
 snapshot the rules test maps to checks, so a new guide section fails CI.
 Usage: check_links.py <guide-checkout> [--sections tests/guide-sections.json]
@@ -13,7 +15,13 @@ import re
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-LINK = re.compile(r"https://github\.com/axeptio/headless-cmp-client/(?:blob|tree)/master/([^)\s#>\"]*)(?:#([\w\-]+))?")
+CHECKS = ROOT / "skills" / "axeptio-consent-audit" / "scripts" / "checks.json"
+LINK = re.compile(r"https://github\.com/axeptio/headless-cmp-client/(?:blob|tree)/([^/)\s#>\"]+)/?([^)\s#>\"]*)(?:#([\w\-]+))?")
+
+
+def guide_ref() -> str:
+    """The single source of truth for the guide version the skills link to."""
+    return json.loads(CHECKS.read_text())["guide_ref"]
 
 
 def slug(heading: str) -> str:
@@ -63,23 +71,34 @@ def main(argv):
             print(" added:", [s for s in live if s not in snapshot], "removed:", [s for s in snapshot if s not in live])
             return 1
     files = sorted(ROOT.glob("skills/**/*.md")) + sorted(ROOT.glob("skills/**/*.json")) + [ROOT / "README.md"]
-    broken, total, cache = [], 0, {}
+    ref = guide_ref()
+    broken = check(files, guide, ref, ROOT)
+    for b in broken:
+        print(b)
+    total = sum(len(LINK.findall(f.read_text())) for f in files)
+    print(f"guide_ref: {ref}, links: {total}, broken: {len(broken)}")
+    return 1 if broken else 0
+
+
+def check(files, guide: pathlib.Path, ref: str, root: pathlib.Path) -> list:
+    """Broken links in files: wrong ref, missing file, or missing anchor in the guide checkout."""
+    broken, cache = [], {}
     for f in files:
         for m in LINK.finditer(f.read_text()):
-            total += 1
-            rel, anchor = m.group(1).rstrip("/"), m.group(2)
+            used, rel, anchor = m.group(1), m.group(2).rstrip("/"), m.group(3)
+            where = f.relative_to(root)
+            if used != ref:
+                broken.append(f"{where}: links ref {used}, expected {ref}: {m.group(0)}")
+                continue
             target = guide / rel
             if not target.exists():
-                broken.append(f"{f.relative_to(ROOT)}: missing {rel}")
+                broken.append(f"{where}: missing {rel}")
             elif anchor and target.is_file():
                 if target not in cache:
                     cache[target] = anchors(target)
                 if anchor not in cache[target]:
-                    broken.append(f"{f.relative_to(ROOT)}: missing #{anchor} in {rel}")
-    for b in broken:
-        print(b)
-    print(f"links: {total}, broken: {len(broken)}")
-    return 1 if broken else 0
+                    broken.append(f"{where}: missing #{anchor} in {rel}")
+    return broken
 
 
 if __name__ == "__main__":

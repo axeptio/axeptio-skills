@@ -179,8 +179,8 @@ def render(doc: dict, previous: str | None, run_date: str, commit: str, repo: st
         out.append(f"- Detected: {plat}, native SDK {ver} (evidence: `{meta.get('evidence', {}).get(plat, '?')}`)")
     if meta.get("flows"):
         out.append(f"- Detected: flow {', '.join(f.capitalize() if f == 'brands' else f.upper() for f in meta['flows'])}")
-    if meta.get("guide_commit"):
-        out.append(f"- Guide: headless-cmp-client `{meta['guide_commit']}`")
+    if meta.get("guide_ref"):
+        out.append(f"- Guide: headless-cmp-client {meta['guide_ref']}")
     if meta.get("latest"):
         out.append("- Latest SDK: " + ", ".join(f"{p} {v}" for p, v in sorted(meta["latest"].items())))
     out += [f"- {h}" for h in notes.get("header", [])]
