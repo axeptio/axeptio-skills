@@ -338,11 +338,14 @@ def _ios_debug_guarded(lines, idx) -> bool:
     return depth_debug
 
 
+AUTH04_NOT_SHIPPED = r"/debug/|(?:^|/)src/(?:test|androidTest)[A-Za-z]*/|(?:^|/)src/[a-z][A-Za-z]*Debug/"
+
+
 def c_auth04(c: Ctx):
     hits = []
     for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
         window = c.repo.files[rel][max(0, n - 4):n]
-        if "/debug/" not in rel and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
+        if not re.search(AUTH04_NOT_SHIPPED, rel) and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
             hits.append((rel, n, line))
     for rel, n, line in c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"}):
         if not _ios_debug_guarded(c.repo.files[rel], n - 1):
