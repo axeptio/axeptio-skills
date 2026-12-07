@@ -282,6 +282,18 @@ class SnippetTest(unittest.TestCase):
         app = self.README_APP + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n"
         self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
 
+    def test_fun_inside_string_or_comment_is_ignored(self):
+        for noise in ('        val marker = "fun fake() {"\n',
+                      '        val raw = """\n        fun fake() {\n        """\n',
+                      "        // fun fake() {\n",
+                      "        /* fun fake() {\n        */\n"):
+            with self.subTest(noise=noise):
+                app = self.README_APP + noise + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n"
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_and02_revision_is_bumped(self):
+        self.assertEqual(audit.REVISION.get("AND-02"), 2)
+
     def test_expression_body_fun_above_on_create_is_skipped(self):
         app = (self.README_APP.replace("class App : Application() {\n", "class App : Application() {\n    fun tag() = \"App\"\n")
                + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n")

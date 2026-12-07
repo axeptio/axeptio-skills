@@ -22,7 +22,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {}
+REVISION: dict[str, int] = {"AND-02": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -395,8 +395,12 @@ def c_token(cid, plat):
     return run
 
 
+KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?(?:\*/|\Z)')
+
+
 def _enclosing_fun(lines, n):
     text = "\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]])
+    text = KOTLIN_NOISE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), text)
     stack, depth = [], 0
     for m in re.finditer(r"\bfun\s+(\w+)|[{}]", text):
         if m.group(1):
