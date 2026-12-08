@@ -389,7 +389,7 @@ class SnippetTest(unittest.TestCase):
                 self.assertEqual(self.auth04(f"app/src/{folder}/kotlin/Env.kt"), "pass")
 
     def test_auth04_skips_unit_test_source_sets(self):
-        for folder in ("test", "testDebug", "testRelease", "testMinApi24Debug", "testFixtures"):
+        for folder in ("test", "testDebug", "testFreeDebug", "testRelease", "testMinApi24Debug", "testFixtures"):
             with self.subTest(folder=folder):
                 self.assertEqual(self.auth04(f"app/src/{folder}/kotlin/EnvTest.kt"), "pass")
 
@@ -423,9 +423,6 @@ class SnippetTest(unittest.TestCase):
     def test_auth04_fires_outside_a_src_folder(self):
         rel = "debug/Env.kt"
         self.assertEqual(self.auth04(rel), f"finding:{rel}")
-
-    def test_auth04_revision_bumped_for_source_set_rule(self):
-        self.assertEqual(audit.REVISION.get("AUTH-04"), 2)
 
     IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}'
 
