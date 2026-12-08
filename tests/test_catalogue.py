@@ -7,6 +7,11 @@ from _paths import REFERENCES, SCRIPTS, TESTS
 import audit
 
 
+RETIRED = {"HDR-11"}  # MSK-531: production runs mobile API 0.28.0, which infers the OS from userAgent.
+GUIDE_COMMIT = "117ad2d"  # MSK-531: headless-cmp-client master after PR #22 (SDK 1.5.0, API 0.28.0).
+GUIDE_LINK = re.compile(r"https://github\.com/axeptio/headless-cmp-client/(?:blob|tree)/([^/\s)#>\"]+)")
+
+
 def catalogue_ids():
     ids = set()
     for f in REFERENCES.glob("*.md"):
@@ -27,6 +32,29 @@ class CatalogueTest(unittest.TestCase):
 
     def test_every_check_has_an_implementation(self):
         self.assertEqual(set(audit.CHECKS), set(self.ids))
+
+    def test_guide_is_pinned_by_commit(self):
+        catalogue = json.loads((SCRIPTS / "checks.json").read_text())
+        self.assertNotIn("guide_ref", catalogue)
+        self.assertEqual(catalogue["guide_commit"], GUIDE_COMMIT)
+
+    def test_sections_snapshot_names_the_same_guide_commit(self):
+        sections = json.loads((TESTS / "guide-sections.json").read_text())
+        self.assertNotIn("guide_ref", sections)
+        self.assertEqual(sections["guide_commit"], GUIDE_COMMIT)
+
+    def test_checks_link_the_guide_on_master(self):
+        for c in self.checks:
+            self.assertEqual(set(GUIDE_LINK.findall(c["guide"])), {"master"}, c["id"])
+
+    def test_retired_ids_are_not_reused(self):
+        self.assertEqual(RETIRED & set(self.ids), set())
+        self.assertEqual(RETIRED & catalogue_ids(), set())
+
+    def test_retired_ids_are_recorded_in_the_catalogue(self):
+        text = "\n".join(f.read_text() for f in REFERENCES.glob("*.md"))
+        for cid in RETIRED:
+            self.assertRegex(text, rf"{cid}.*[Rr]etired", cid)
 
     def test_guide_links_point_to_the_guide(self):
         for c in self.checks:
@@ -54,6 +82,32 @@ class RulesTest(unittest.TestCase):
                 continue
             self.assertTrue(target, section)
             self.assertEqual(set(target) - self.ids, set(), section)
+
+    def test_no_rule_maps_a_retired_check(self):
+        mapped = {cid for target in self.rules.values() if isinstance(target, list) for cid in target}
+        self.assertEqual(mapped & RETIRED, set())
+
+
+
+class KnownIssuesTest(unittest.TestCase):
+    TEXT = (REFERENCES / "known-issues.md").read_text()
+
+    def section(self, title):
+        part = self.TEXT.split(f"## {title}", 1)[1]
+        return part.split("\n## ", 1)[0]
+
+    def test_headless_api_statuses_are_api_versions(self):
+        # MSK-531: a /mobile/* fix ships in a mobile API release (0.x), never in an SDK release.
+        rows = [r for r in self.section("Headless API").splitlines() if re.match(r"^\| KI-\d", r)]
+        self.assertTrue(rows)
+        for row in rows:
+            status = [c.strip() for c in row.strip("|").split("|")][3]
+            self.assertRegex(status, r"^(0\.\d+\.\d+|next|unscheduled)$", row[:12])
+
+    def test_references_never_name_a_guide_tag(self):
+        # The guide is pinned by commit (guide_commit), not by tag.
+        for f in REFERENCES.glob("*.md"):
+            self.assertNotRegex(f.read_text(), r"(?i)guide tag", f.name)
 
 
 if __name__ == "__main__":
