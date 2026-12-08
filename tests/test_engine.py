@@ -312,6 +312,16 @@ class SnippetTest(unittest.TestCase):
                "        AxeptioSDK.initialize(application) { token = BuildConfig.T }\n    }\n}\n")
         self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
 
+    def test_bodiless_nested_class_above_on_create_passes(self):
+        app = (self.README_APP.replace("class App : Application() {\n", "class App : Application() {\n    class Marker\n")
+               + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_closed_fun_before_top_level_initialize_is_a_finding(self):
+        app = (self.README_APP + "        a()\n    }\n}\nfun a() {}\n"
+               "val x = AxeptioSDK.initialize(app) { token = BuildConfig.T }\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 
