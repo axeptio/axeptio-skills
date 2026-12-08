@@ -11,6 +11,7 @@ Exit codes: 0 done, 2 no native Axeptio SDK found.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import pathlib
@@ -22,7 +23,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AND-02": 2}
+REVISION: dict[str, int] = {"AUTH-04": 2, "AND-02": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -193,7 +194,7 @@ def detect(repo: Repo):
 
 
 def gradle_variable(repo: Repo, name: str):
-    """Value of a Gradle variable: its last version-like literal (val x = ... "1.4.1"), or gradle.properties."""
+    """Value of a Gradle variable: its last version-like literal (val x = ... "X.Y.Z"), or gradle.properties."""
     for rel, n, line in repo.grep(rf"\b(?:val|def|var)\s+{re.escape(name)}\b|^\s*{re.escape(name)}\s*=", BUILD):
         found = re.findall(r"\"?(\d+\.\d+(?:\.\d+)?)\"?", line.split("=", 1)[-1])
         if found:
@@ -338,11 +339,29 @@ def _ios_debug_guarded(lines, idx) -> bool:
     return depth_debug
 
 
+NOT_SHIPPED_SOURCE_SETS = (
+    "debug",  # debug build type: never published
+    "*Debug",  # flavour + debug build type, e.g. freeDebug
+    "test",  # unit tests: never packaged
+    "testRelease",  # unit tests of the release build type; exact, since testXRelease may be a shipped flavour
+    "testFixtures",  # test fixtures: test classpath only
+    "androidTest*",  # instrumented tests: separate test APK
+)
+
+
+def _not_shipped(rel: str) -> bool:
+    parts = pathlib.PurePosixPath(rel).parts
+    if "src" not in parts[:-1]:
+        return False
+    source_set = parts[parts.index("src") + 1]
+    return any(fnmatch.fnmatchcase(source_set, p) for p in NOT_SHIPPED_SOURCE_SETS)
+
+
 def c_auth04(c: Ctx):
     hits = []
     for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
         window = c.repo.files[rel][max(0, n - 4):n]
-        if "/debug/" not in rel and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
+        if not _not_shipped(rel) and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
             hits.append((rel, n, line))
     for rel, n, line in c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"}):
         if not _ios_debug_guarded(c.repo.files[rel], n - 1):

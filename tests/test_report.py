@@ -5,14 +5,15 @@ import pathlib
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 from _paths import FIXTURES
 
 import audit
 import report
 
-META = {"platforms": ["android"], "flows": ["brands"], "sdk_versions": {"android": "1.4.1"},
-        "evidence": {"android": "app/build.gradle.kts:3"}, "latest": {"android": "1.4.1"}, "guide_commit": "330e460"}
+META = {"platforms": ["android"], "flows": ["brands"], "sdk_versions": {"android": "1.5.0"},
+        "evidence": {"android": "app/build.gradle.kts:3"}, "latest": {"android": "1.5.0"}, "guide_commit": "117ad2d"}
 
 
 def res(cid, outcome="finding", file="a.kt", lines=(3,), evidence="x = 1", sev="HIGH", definition="d1", reason=None):
@@ -41,6 +42,11 @@ class ReportTest(unittest.TestCase):
             t1 = edit(t1)
         t2 = report.render(doc(*second), t1, "2026-12-02", "bbb2222", "demo")
         return t1, t2
+
+    def test_header_names_the_guide_commit(self):
+        text = report.render(doc(res("AUTH-01")), None, "2026-12-01", "aaa1111", "demo")
+        self.assertIn("- Guide: headless-cmp-client `117ad2d`\n", text)
+        self.assertNotIn("330e460", text)
 
     def test_first_run_is_new(self):
         text = report.render(doc(res("AUTH-02"), res("AND-02", file="b.kt")), None, "2026-12-01", "aaa1111", "demo")
@@ -180,11 +186,28 @@ class ReportTest(unittest.TestCase):
         self.assertIn("## Authentication\n\nNo findings.", text)
 
     def test_end_to_end_on_fixture(self):
-        scan = audit.scan(FIXTURES / "android-violating", {"android": "1.4.1"})
+        scan = audit.scan(FIXTURES / "android-violating", {"android": "1.5.0"})
         text = report.render(scan, None, "2026-12-01", "a", "demo")
         self.assertNotIn("DEMO-BEARER", text)
         again = report.render(scan, text, "2026-12-02", "b", "demo")
         self.assertTrue(all(r["status"] == "OPEN" for r in rows(again).values()))
+
+    def test_auth04_test_source_set_finding_is_retired_after_rule_change(self):
+        rel = "app/src/testDebug/kotlin/EnvTest.kt"
+        with mock.patch.dict(audit.REVISION, {}, clear=True):
+            before = audit.definition("AUTH-04")
+        t1 = report.render(doc(res("AUTH-04", file=rel, definition=before)), None, "2026-12-01", "a", "demo")
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in {
+                "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.5.0") }\n',
+                rel: "import io.axeptio.sdk.AxeptioSDK\nval e = AxeptioEnvironment.Staging\n",
+            }.items():
+                p = pathlib.Path(d) / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text)
+            scan = audit.scan(d, {"android": "1.5.0"})
+        t2 = report.render(scan, t1, "2026-12-02", "b", "demo")
+        self.assertEqual(rows(t2)[f"AUTH-04:{rel}"]["status"], "RETIRED")
 
     def test_cli_writes_file(self):
         with tempfile.TemporaryDirectory() as d:
