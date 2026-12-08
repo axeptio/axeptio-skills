@@ -383,6 +383,27 @@ class SnippetTest(unittest.TestCase):
                + "    }\n}\nfun Application.setup() {\n    AxeptioSDK.initialize(this) { token = BuildConfig.T }\n}\n")
         self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
 
+    def test_java_block_comments_do_not_nest(self):
+        self.assertEqual(self.and02({
+            "app/src/App.java": self.JAVA_APP + "        /* old: /* Helper.setup(this); */\n        Helper.setup(this);\n    }\n}\n",
+            "app/src/Helper.java": ("import io.axeptio.sdk.AxeptioSDK;\nclass Helper {\n    static void setup(Application a) {\n"
+                                    "        AxeptioSDK.initialize(a, options);\n    }\n}\n"),
+        }), "pass")
+
+    def test_bodiless_interface_fun_is_not_a_call(self):
+        app = (self.README_APP + "    }\n}\ninterface Callback { fun setup() }\nfun Application.setup() {\n"
+               "    AxeptioSDK.initialize(this) { token = BuildConfig.T }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_java_bodiless_interface_method_is_not_a_call(self):
+        app = self.JAVA_APP + "    }\n" + self.JAVA_SETUP + "interface Callback {\n    void setup();\n}\n"
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_java_constructor_call_in_called_method_passes(self):
+        app = (self.JAVA_APP + "        setup();\n    }\n    private void setup() {\n        Foo f = new Foo(this);\n"
+               "        AxeptioSDK.initialize(this, options);\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

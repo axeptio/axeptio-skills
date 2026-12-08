@@ -421,15 +421,16 @@ JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|(?P<anon>(?
                        r"|\b(?:(?:public|protected|private)\s+)?[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
 
 
-def _blank_kotlin(text):
+def _blank_kotlin(text, nested=True):
     out, pos = [], 0
     while m := KOTLIN_NOISE.search(text, pos):
         end = m.end()
         level = 1 if m.group(0) == "/*" else 0
         while level and end < len(text):
             step = text[end:end + 2]
-            level += 1 if step == "/*" else -1 if step == "*/" else 0
-            end += 2 if step in ("/*", "*/") else 1
+            opens = nested and step == "/*"
+            level += 1 if opens else -1 if step == "*/" else 0
+            end += 2 if opens or step == "*/" else 1
         out += [text[pos:m.start()], re.sub(r"[^\n]", " ", text[m.start():end])]
         pos = end
     return "".join(out) + text[pos:]
@@ -466,7 +467,7 @@ def _scan(text, java):
 
 
 def _enclosing_fun(lines, n, java=False):
-    text = _blank_kotlin("\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]]))
+    text = _blank_kotlin("\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]]), not java)
     stack, _ = _scan(text, java)
     funs = [i for i, e in enumerate(stack) if e[0] == "fun"]
     if not funs:
@@ -476,8 +477,8 @@ def _enclosing_fun(lines, n, java=False):
 
 
 def _calls(lines, fun, java):
-    text = _blank_kotlin("\n".join(lines))
-    decls = {e[6] for e in _scan(text, java)[1] if e[0] == "fun" and (e[4] or e[5])}
+    text = _blank_kotlin("\n".join(lines), not java)
+    decls = {e[6] for e in _scan(text, java)[1] if e[0] == "fun"}
     return any(m.start(1) not in decls for m in re.finditer(rf"(?<!super\.)\b({fun})\s*(?:<[^>]*>)?\(", text))
 
 
