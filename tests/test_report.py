@@ -5,6 +5,7 @@ import pathlib
 import tempfile
 import unittest
 from contextlib import redirect_stdout
+from unittest import mock
 
 from _paths import FIXTURES
 
@@ -190,6 +191,23 @@ class ReportTest(unittest.TestCase):
         self.assertNotIn("DEMO-BEARER", text)
         again = report.render(scan, text, "2026-12-02", "b", "demo")
         self.assertTrue(all(r["status"] == "OPEN" for r in rows(again).values()))
+
+    def test_auth04_test_source_set_finding_is_retired_after_rule_change(self):
+        rel = "app/src/testDebug/kotlin/EnvTest.kt"
+        with mock.patch.dict(audit.REVISION, {}, clear=True):
+            before = audit.definition("AUTH-04")
+        t1 = report.render(doc(res("AUTH-04", file=rel, definition=before)), None, "2026-12-01", "a", "demo")
+        with tempfile.TemporaryDirectory() as d:
+            for name, text in {
+                "app/build.gradle.kts": 'dependencies { implementation("io.axeptio:sdk:1.5.0") }\n',
+                rel: "import io.axeptio.sdk.AxeptioSDK\nval e = AxeptioEnvironment.Staging\n",
+            }.items():
+                p = pathlib.Path(d) / name
+                p.parent.mkdir(parents=True, exist_ok=True)
+                p.write_text(text)
+            scan = audit.scan(d, {"android": "1.5.0"})
+        t2 = report.render(scan, t1, "2026-12-02", "b", "demo")
+        self.assertEqual(rows(t2)[f"AUTH-04:{rel}"]["status"], "RETIRED")
 
     def test_cli_writes_file(self):
         with tempfile.TemporaryDirectory() as d:

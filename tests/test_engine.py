@@ -378,6 +378,52 @@ class SnippetTest(unittest.TestCase):
         })
         self.assertEqual(got["AUTH-04"], "finding:app/src/App.kt")
 
+    STAGING = "import io.axeptio.sdk.AxeptioSDK\nval e = AxeptioEnvironment.Staging\n"
+
+    def auth04(self, rel):
+        return self.scan({"app/build.gradle.kts": self.GRADLE, rel: self.STAGING})["AUTH-04"]
+
+    def test_auth04_skips_debug_source_sets(self):
+        for folder in ("debug", "freeDebug", "minApi24Debug", "free_v2Debug"):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.auth04(f"app/src/{folder}/kotlin/Env.kt"), "pass")
+
+    def test_auth04_skips_unit_test_source_sets(self):
+        for folder in ("test", "testDebug", "testFreeDebug", "testRelease", "testMinApi24Debug", "testFixtures"):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.auth04(f"app/src/{folder}/kotlin/EnvTest.kt"), "pass")
+
+    def test_auth04_skips_instrumented_test_source_sets(self):
+        for folder in ("androidTest", "androidTestDebug", "androidTestRelease"):
+            with self.subTest(folder=folder):
+                self.assertEqual(self.auth04(f"app/src/{folder}/kotlin/EnvTest.kt"), "pass")
+
+    def test_auth04_fires_in_main_and_release_without_guard(self):
+        for folder in ("main", "release"):
+            with self.subTest(folder=folder):
+                rel = f"app/src/{folder}/kotlin/Env.kt"
+                self.assertEqual(self.auth04(rel), f"finding:{rel}")
+
+    def test_auth04_fires_in_shipped_flavours_starting_with_test(self):
+        for folder in ("testing", "testFlight"):
+            with self.subTest(folder=folder):
+                rel = f"app/src/{folder}/kotlin/Env.kt"
+                self.assertEqual(self.auth04(rel), f"finding:{rel}")
+
+    def test_auth04_fires_in_release_flavours_starting_with_test(self):
+        for folder in ("testingRelease", "testFlightRelease", "testFreeRelease"):
+            with self.subTest(folder=folder):
+                rel = f"app/src/{folder}/kotlin/Env.kt"
+                self.assertEqual(self.auth04(rel), f"finding:{rel}")
+
+    def test_auth04_fires_for_debug_package_under_main(self):
+        rel = "app/src/main/java/com/acme/debug/Env.kt"
+        self.assertEqual(self.auth04(rel), f"finding:{rel}")
+
+    def test_auth04_fires_outside_a_src_folder(self):
+        rel = "debug/Env.kt"
+        self.assertEqual(self.auth04(rel), f"finding:{rel}")
+
     IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}'
 
     def test_ios_toolchain_without_xcode_version_stays_manual(self):
