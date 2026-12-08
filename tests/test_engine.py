@@ -322,6 +322,21 @@ class SnippetTest(unittest.TestCase):
                "val x = AxeptioSDK.initialize(app) { token = BuildConfig.T }\n")
         self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
 
+    def test_uncalled_extension_fun_is_a_finding(self):
+        app = (self.README_APP + "    }\n}\nfun Application.setup() {\n"
+               "    AxeptioSDK.initialize(this) { token = BuildConfig.T }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_extension_fun_called_from_on_create_passes(self):
+        app = (self.README_APP + "        setup()\n    }\n}\nfun Application.setup() {\n"
+               "    AxeptioSDK.initialize(this) { token = BuildConfig.T }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_companion_object_on_create_is_a_finding(self):
+        app = (self.README_APP + "    }\n    companion object {\n        fun onCreate() {\n"
+               "            AxeptioSDK.initialize(app) { token = BuildConfig.T }\n        }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

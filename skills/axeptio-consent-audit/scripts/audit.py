@@ -415,7 +415,8 @@ def c_token(cid, plat):
 
 
 KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*')
-KOTLIN_DECL = re.compile(r"\b(fun|class|object|interface)\s+(\w+)|[{}()=;\n]")
+KOTLIN_DECL = re.compile(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+)(?=\s*\()"
+                         r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
 
 
 def _blank_kotlin(text):
@@ -437,10 +438,10 @@ def _enclosing_fun(lines, n):
     stack, depth, paren = [], 0, 0
     for m in KOTLIN_DECL.finditer(text):
         tok = m.group(0)
-        if m.group(1):
+        if m.group("fun") or m.group("owner") or m.group("anon"):
             while stack and not stack[-1][4]:
                 stack.pop()
-            stack.append([m.group(1), m.group(2), depth, paren, False, False])
+            stack.append(["fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren, False, False])
         elif tok == "{":
             depth += 1
             if stack and not stack[-1][4] and depth == stack[-1][2] + 1 and paren == stack[-1][3]:
@@ -486,7 +487,8 @@ def c_and02(c: Ctx):
         if arel == rel and fun == "onCreate" and owner == name:
             ok = True
         else:
-            ok = c.repo.has(rf"(?<!fun )(?<!super\.)\b{fun}\(", files={arel})
+            ok = any(re.search(rf"(?<!super\.)\b{fun}\(", re.sub(rf"\bfun\b[^(=]*\b{fun}\(", "", line))
+                     for line in c.repo.files[arel])
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
