@@ -43,7 +43,7 @@ Only a human sets `ACCEPTED`, by editing the row's status and adding a reason. K
 - Detected: flow <Brands | TCF | both> (evidence: `<file:line>`)
 - Detected: <add-on, e.g. WebView sharing> (evidence: `<file:line>`)
 - Tracks: core, <overlay>, <webview?>
-- Guide: headless-cmp-client `<commit>` · API target 0.28.0 (0.27.0 accepted) · live prod <v>, staging <v>
+- Guide: headless-cmp-client `<commit>` · API target 0.28.0 · live prod <v>, staging <v>
 - Latest SDK: iOS <v>, Android <v>
 - <Skill may be stale: …, if applicable>
 

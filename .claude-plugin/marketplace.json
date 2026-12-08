@@ -8,7 +8,8 @@
     {
       "name": "axeptio-consent",
       "description": "Integrate and audit Axeptio consent (native SDKs and headless API) in mobile and other apps",
-      "source": "./"
+      "source": "./",
+      "version": "1.6.0"
     }
   ]
 }
