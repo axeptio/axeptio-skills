@@ -337,6 +337,23 @@ class SnippetTest(unittest.TestCase):
                "            AxeptioSDK.initialize(app) { token = BuildConfig.T }\n        }\n    }\n}\n")
         self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
 
+    JAVA_APP = ("import io.axeptio.sdk.AxeptioSDK;\npublic class App extends Application {\n    private final Handler h = new Handler();\n"
+                "    @Override\n    public void onCreate() {\n        super.onCreate();\n"
+                "        AxeptioSDK.setEventListener(new AxeptioEventListener() {\n"
+                "            @Override public void onError(AxeptioError e) { Log.w(\"App\", \"fun x() {\"); }\n        });\n")
+
+    def test_java_initialize_in_application_on_create_passes(self):
+        app = self.JAVA_APP + "        AxeptioSDK.initialize(this, options);\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
+
+    def test_java_initialize_in_activity_is_a_finding(self):
+        self.assertEqual(self.and02({
+            "app/src/App.java": self.JAVA_APP + "    }\n}\n",
+            "app/src/MainActivity.java": ("import io.axeptio.sdk.AxeptioSDK;\npublic class MainActivity extends AppCompatActivity {\n"
+                                          "    @Override\n    protected void onCreate(Bundle b) {\n        super.onCreate(b);\n"
+                                          "        AxeptioSDK.initialize(getApplication(), options);\n    }\n}\n"),
+        }), "finding:app/src/MainActivity.java")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

@@ -417,6 +417,8 @@ def c_token(cid, plat):
 KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*')
 KOTLIN_DECL = re.compile(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+)(?=\s*\()"
                          r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
+JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|(?P<anon>(?!))"
+                       r"|\b(?:(?:public|protected|private)\s+)?(?:static\s+)?[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
 
 
 def _blank_kotlin(text):
@@ -433,14 +435,16 @@ def _blank_kotlin(text):
     return "".join(out) + text[pos:]
 
 
-def _enclosing_fun(lines, n):
+def _enclosing_fun(lines, n, java=False):
     text = _blank_kotlin("\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]]))
     stack, depth, paren = [], 0, 0
-    for m in KOTLIN_DECL.finditer(text):
+    for m in (JAVA_DECL if java else KOTLIN_DECL).finditer(text):
         tok = m.group(0)
         if m.group("fun") or m.group("owner") or m.group("anon"):
             while stack and not stack[-1][4]:
                 stack.pop()
+            if java and m.group("fun") and not (stack and stack[-1][0] == "owner" and depth == stack[-1][2] + 1):
+                continue
             stack.append(["fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren, False, False])
         elif tok == "{":
             depth += 1
@@ -473,21 +477,21 @@ def c_and02(c: Ctx):
         c.emit("AND-02", "finding", inits)
         return
     rel, n, _ = inits[0]
-    apps = c.repo.grep(r"class\s+(\w+)\s*:\s*Application\(\)", {".kt", ".java"})
+    apps = c.repo.grep(r"class\s+(\w+)\s*(?::\s*Application\(\)|extends\s+Application\b)", {".kt", ".java"})
     ok = False
     for arel, _, aline in apps:
         name = re.search(r"class\s+(\w+)", aline).group(1)
         registered = c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"})
         if not registered:
             continue
-        enclosing = _enclosing_fun(c.repo.files[rel], n)
+        enclosing = _enclosing_fun(c.repo.files[rel], n, rel.endswith(".java"))
         if not enclosing:
             continue
         fun, owner = enclosing
         if arel == rel and fun == "onCreate" and owner == name:
             ok = True
         else:
-            ok = any(re.search(rf"(?<!super\.)\b{fun}\(", re.sub(rf"\bfun\b[^(=]*\b{fun}\(", "", line))
+            ok = any(re.search(rf"(?<!super\.)\b{fun}\(", re.sub(rf"\b(?:fun|void)\b[^(=]*\b{fun}\(", "", line))
                      for line in c.repo.files[arel])
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
