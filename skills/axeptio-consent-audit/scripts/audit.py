@@ -344,7 +344,7 @@ NOT_SHIPPED_SOURCE_SETS = (
     "*Debug",  # flavour + debug build type, e.g. freeDebug
     "test",  # unit tests: never packaged
     "test*Debug",  # unit tests of a debug variant, e.g. testFreeDebug
-    "test*Release",  # unit tests of a release variant: test code is never packaged
+    "testRelease",  # unit tests of the release build type; exact, since testXRelease may be a shipped flavour
     "testFixtures",  # test fixtures: test classpath only
     "androidTest*",  # instrumented tests: separate test APK
 )

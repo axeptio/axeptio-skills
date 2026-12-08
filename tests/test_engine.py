@@ -410,6 +410,12 @@ class SnippetTest(unittest.TestCase):
                 rel = f"app/src/{folder}/kotlin/Env.kt"
                 self.assertEqual(self.auth04(rel), f"finding:{rel}")
 
+    def test_auth04_fires_in_release_flavours_starting_with_test(self):
+        for folder in ("testingRelease", "testFlightRelease", "testFreeRelease"):
+            with self.subTest(folder=folder):
+                rel = f"app/src/{folder}/kotlin/Env.kt"
+                self.assertEqual(self.auth04(rel), f"finding:{rel}")
+
     def test_auth04_fires_for_debug_package_under_main(self):
         rel = "app/src/main/java/com/acme/debug/Env.kt"
         self.assertEqual(self.auth04(rel), f"finding:{rel}")
