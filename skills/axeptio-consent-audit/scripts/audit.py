@@ -418,7 +418,7 @@ KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n
 KOTLIN_DECL = re.compile(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+)(?=\s*\()"
                          r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
 JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|(?P<anon>(?!))"
-                       r"|\b(?:(?:public|protected|private)\s+)?(?:static\s+)?[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
+                       r"|\b(?:(?:public|protected|private)\s+)?[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
 
 
 def _blank_kotlin(text):
@@ -435,9 +435,8 @@ def _blank_kotlin(text):
     return "".join(out) + text[pos:]
 
 
-def _enclosing_fun(lines, n, java=False):
-    text = _blank_kotlin("\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]]))
-    stack, depth, paren = [], 0, 0
+def _scan(text, java):
+    stack, seen, depth, paren = [], [], 0, 0
     for m in (JAVA_DECL if java else KOTLIN_DECL).finditer(text):
         tok = m.group(0)
         if m.group("fun") or m.group("owner") or m.group("anon"):
@@ -445,7 +444,9 @@ def _enclosing_fun(lines, n, java=False):
                 stack.pop()
             if java and m.group("fun") and not (stack and stack[-1][0] == "owner" and depth == stack[-1][2] + 1):
                 continue
-            stack.append(["fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren, False, False])
+            stack.append(["fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren,
+                          False, False, m.start("fun")])
+            seen.append(stack[-1])
         elif tok == "{":
             depth += 1
             if stack and not stack[-1][4] and depth == stack[-1][2] + 1 and paren == stack[-1][3]:
@@ -461,11 +462,23 @@ def _enclosing_fun(lines, n, java=False):
                 stack[-1][5] = True
         elif stack and stack[-1][5] and not stack[-1][4]:
             stack.pop()
+    return stack, seen
+
+
+def _enclosing_fun(lines, n, java=False):
+    text = _blank_kotlin("\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]]))
+    stack, _ = _scan(text, java)
     funs = [i for i, e in enumerate(stack) if e[0] == "fun"]
     if not funs:
         return None
     owners = [e[1] for e in stack[:funs[-1]] if e[0] != "fun"]
     return stack[funs[-1]][1], owners[-1] if owners else None
+
+
+def _calls(lines, fun, java):
+    text = _blank_kotlin("\n".join(lines))
+    decls = {e[6] for e in _scan(text, java)[1] if e[0] == "fun" and (e[4] or e[5])}
+    return any(m.start(1) not in decls for m in re.finditer(rf"(?<!super\.)\b({fun})\s*(?:<[^>]*>)?\(", text))
 
 
 def c_and02(c: Ctx):
@@ -491,8 +504,7 @@ def c_and02(c: Ctx):
         if arel == rel and fun == "onCreate" and owner == name:
             ok = True
         else:
-            ok = any(re.search(rf"(?<!super\.)\b{fun}\(", re.sub(rf"\b(?:fun|void)\b[^(=]*\b{fun}\(", "", line))
-                     for line in c.repo.files[arel])
+            ok = _calls(c.repo.files[arel], fun, arel.endswith(".java"))
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 

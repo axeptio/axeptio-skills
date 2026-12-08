@@ -354,6 +354,35 @@ class SnippetTest(unittest.TestCase):
                                           "        AxeptioSDK.initialize(getApplication(), options);\n    }\n}\n"),
         }), "finding:app/src/MainActivity.java")
 
+    JAVA_SETUP = "    private boolean setup() {\n        AxeptioSDK.initialize(this, options);\n        return true;\n    }\n}\n"
+
+    def test_java_uncalled_non_void_method_is_a_finding(self):
+        app = self.JAVA_APP + "    }\n" + self.JAVA_SETUP
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_java_initialize_in_constructor_is_a_finding(self):
+        app = self.JAVA_APP + "    }\n    public App() {\n        AxeptioSDK.initialize(this, options);\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_java_non_void_method_called_from_on_create_passes(self):
+        app = self.JAVA_APP + "        setup();\n    }\n" + self.JAVA_SETUP
+        self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
+
+    def test_java_constructor_call_in_uncalled_method_is_a_finding(self):
+        app = (self.JAVA_APP + "    }\n    private void setup() {\n        Foo f = new Foo(this);\n"
+               "        AxeptioSDK.initialize(this, options);\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_generic_extension_fun_called_with_type_arguments_passes(self):
+        app = (self.README_APP + "        setup<Int>()\n    }\n}\nfun <T> Application.setup() {\n"
+               "    AxeptioSDK.initialize(this) { token = BuildConfig.T }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_call_inside_comment_is_not_a_call(self):
+        app = (self.README_APP.replace("super.onCreate()\n", "super.onCreate() // setup()\n")
+               + "    }\n}\nfun Application.setup() {\n    AxeptioSDK.initialize(this) { token = BuildConfig.T }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 
