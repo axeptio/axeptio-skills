@@ -1,0 +1,28 @@
+name: Main source guard
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  main-source-guard:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require develop or hotfix/<name> as the source of a PR into main
+        env:
+          HEAD: ${{ github.head_ref }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          if [ "$HEAD_REPO" = axeptio/axeptio-skills ]; then
+            case "$HEAD" in
+              develop|hotfix/?*)
+                echo "$HEAD into main: allowed"
+                exit 0
+                ;;
+            esac
+          fi
+          echo "::error::PRs into main must come from develop or hotfix/<name> on axeptio/axeptio-skills, not $HEAD_REPO:$HEAD"
+          exit 1

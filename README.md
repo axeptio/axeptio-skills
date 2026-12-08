@@ -54,6 +54,8 @@ Never paste a bearer token into the chat or the code. Both skills use placeholde
 
 ## Contributing
 
+Open pull requests against `develop`. `main` is what the plugin installs: it changes only through a release pull request from `develop` (or a `hotfix/<name>` branch), merged with a merge commit. The `Main source guard` check enforces this. `guide_commit` always pins a commit on the guide's `master` branch.
+
 Report a gap in the guide itself to Axeptio support at **support@axeptio.eu** or through the [help centre](https://support.axeptio.eu). Keep `SKILL.md` short: checks and steps live in `references/`, and every row links to a guide section.
 
 The native SDK checks of the audit run in `skills/axeptio-consent-audit/scripts/` (Python 3.12, standard library only). Change a check there, add or update its fixture expectation in `tests/expected/`, and run:
