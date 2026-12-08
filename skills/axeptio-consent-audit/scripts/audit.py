@@ -11,6 +11,7 @@ Exit codes: 0 done, 2 no native Axeptio SDK found.
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import hashlib
 import json
 import pathlib
@@ -22,7 +23,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {}
+REVISION: dict[str, int] = {"AUTH-04": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -338,14 +339,30 @@ def _ios_debug_guarded(lines, idx) -> bool:
     return depth_debug
 
 
-AUTH04_NOT_SHIPPED = r"/debug/|(?:^|/)src/(?:test|androidTest)[A-Za-z0-9_]*/|(?:^|/)src/[a-z][A-Za-z0-9_]*Debug/"
+NOT_SHIPPED_SOURCE_SETS = (
+    "debug",  # debug build type: never published
+    "*Debug",  # flavour + debug build type, e.g. freeDebug
+    "test",  # unit tests: never packaged
+    "test*Debug",  # unit tests of a debug variant, e.g. testFreeDebug
+    "test*Release",  # unit tests of a release variant: test code is never packaged
+    "testFixtures",  # test fixtures: test classpath only
+    "androidTest*",  # instrumented tests: separate test APK
+)
+
+
+def _not_shipped(rel: str) -> bool:
+    parts = pathlib.PurePosixPath(rel).parts
+    if "src" not in parts[:-1]:
+        return False
+    source_set = parts[parts.index("src") + 1]
+    return any(fnmatch.fnmatchcase(source_set, p) for p in NOT_SHIPPED_SOURCE_SETS)
 
 
 def c_auth04(c: Ctx):
     hits = []
     for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
         window = c.repo.files[rel][max(0, n - 4):n]
-        if not re.search(AUTH04_NOT_SHIPPED, rel) and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
+        if not _not_shipped(rel) and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
             hits.append((rel, n, line))
     for rel, n, line in c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"}):
         if not _ios_debug_guarded(c.repo.files[rel], n - 1):
