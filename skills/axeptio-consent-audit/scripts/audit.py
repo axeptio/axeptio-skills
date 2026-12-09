@@ -428,6 +428,7 @@ KOTLIN_NOISE = re.compile(r"""
 KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:(?P<recv>[\w<>?,. ]+)\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
                          r"|\b(?P<okind>class|interface|object)\s+(?P<owner>\w+)|\b(?:(?P<comp>companion)\s+)?(?P<anon>object)\b"
                          r"|\b(?P<prop>(?:val|var)\b|init\b(?=\s*\{)|constructor\b(?=\s*\())|[{}()=;\n]")
+RECEIVER_LAMBDA = re.compile(r"\b(?:apply|run|with\s*\([^()]*\))\s*$")
 CALL_TYPE_ARGS = re.compile(r"<(?:[\w\s,.?*]|<(?:[\w\s,.?*]|<[\w\s,.?*]*>)*>)*>")
 JAVA_DECL = re.compile(r"\b(?P<okind>class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
                        r"|\b[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
@@ -584,6 +585,16 @@ def _named_owner(e):
     return e.parent.name if e.parent else None
 
 
+def _in_receiver_lambda(text, start, at):
+    depth = 0
+    for k in range(at - 1, start, -1):
+        if text[k] in "{}" and (depth or text[k] == "}"):
+            depth += 1 if text[k] == "}" else -1
+        elif text[k] == "{":
+            return bool(RECEIVER_LAMBDA.search(text, max(start, k - 120), k))
+    return False
+
+
 def _instance_of(text, q, prefix, owner):
     if q == "?":
         return bool(re.search(rf"(?:\b{owner}|\bget\s*<\s*{owner}\s*>)\s*\([^()]*\)\s*$", prefix))
@@ -626,13 +637,14 @@ def _reached(text, app_at, java):
             nargs = 1
         if at not in decls:
             inner = max((e for e in bodies if e.body_start < at < e.body_end), key=lambda e: e.body_start, default=None)
+            in_receiver = not q and inner is not None and _in_receiver_lambda(text, inner.body_start, m.start())
             calls.setdefault(inner, []).append((m.group("name") or m.group("ref"), q,
-                                                text[max(0, m.start() - 200):m.start()], nargs))
+                                                text[max(0, m.start() - 200):m.start()], nargs, in_receiver))
     reached = [e for e in funs if e.name == "onCreate" and e.params == [] and e.parent and e.parent.at == app_at]
     done, made = set(reached), []
     for e in reached:
-        for name, q, prefix, nargs in calls.get(e, []):
-            made.append((name, q, prefix, nargs))
+        for name, q, prefix, nargs, in_receiver in calls.get(e, []):
+            made.append((name, q, prefix, nargs, in_receiver))
             for f in funs:
                 if f.name == name and f not in done and _fits(f, nargs) and _visible(f, e, q, text, prefix):
                     done.add(f)
@@ -646,8 +658,8 @@ def _reaches_in_app_file(reached, target):
 
 def _reaches_in_other_file(made, target, text):
     return any(name == target.name and _fits(target, nargs)
-               and (_visible(target, None, q, text, prefix) if q else not target.parent)
-               for name, q, prefix, nargs in made)
+               and (_visible(target, None, q, text, prefix) if q else not target.parent or in_receiver)
+               for name, q, prefix, nargs, in_receiver in made)
 
 
 def c_and02(c: Ctx):

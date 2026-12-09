@@ -939,6 +939,14 @@ class SnippetTest(unittest.TestCase):
         app = self.KT_ABSTRACT_APP + "    private val start = { AxeptioSDK.initialize(this) { } }\n}\n"
         self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
 
+    def test_unqualified_call_in_scope_function_lambda_reaches_member_in_other_file(self):
+        for members, body in (("", "        ConsentManager().apply { init(this@App) }\n"),
+                              ("    @Inject lateinit var consent: ConsentManager\n", "        with(consent) { init(this@App) }\n"),
+                              ("    @Inject lateinit var consent: ConsentManager\n", "        consent.run { init(this@App) }\n")):
+            with self.subTest(body=body):
+                app = self.kt_app(members, body)
+                self.assertEqual(self.and02({"app/src/App.kt": app, "app/src/ConsentManager.kt": self.KT_MANAGER}), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 
