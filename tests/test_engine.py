@@ -474,6 +474,20 @@ class SnippetTest(unittest.TestCase):
             "app/src/test/AndroidManifest.xml": '<application android:name=".TestApp" />\n',
         }), "pass")
 
+    def test_commented_out_initialize_is_not_a_pass(self):
+        for dead in ("// AxeptioSDK.initialize(this) { }", "/* AxeptioSDK.initialize(this) { } */",
+                     'Log.d("App", "AxeptioSDK.initialize(this)")'):
+            with self.subTest(dead=dead):
+                app = self.README_APP + "        " + dead + "\n    }\n}\n"
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_java_commented_out_initialize_is_not_a_pass(self):
+        for dead in ("// AxeptioSDK.initialize(this, options);", "/* AxeptioSDK.initialize(this, options); */",
+                     'Log.d("App", "AxeptioSDK.initialize(this)");'):
+            with self.subTest(dead=dead):
+                app = self.JAVA_APP + "        " + dead + "\n    }\n}\n"
+                self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

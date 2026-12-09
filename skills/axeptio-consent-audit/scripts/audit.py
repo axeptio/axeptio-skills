@@ -502,7 +502,8 @@ def _called_from_on_create(lines, app, java):
 
 
 def c_and02(c: Ctx):
-    inits = c.repo.grep(r"AxeptioSDK\.initialize\(", {".kt", ".java"})
+    inits = [(rel, n, line) for rel, n, line in c.repo.grep(r"AxeptioSDK\.initialize\(", {".kt", ".java"})
+             if "AxeptioSDK.initialize(" in _blank_kotlin("\n".join(c.repo.files[rel]), not rel.endswith(".java")).split("\n")[n - 1]]
     if not inits:
         c.absent("AND-02", "AxeptioSDK.initialize", r"AxeptioSDK")
         return
