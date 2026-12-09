@@ -414,12 +414,13 @@ def c_token(cid, plat):
     return run
 
 
-KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*')
-KOTLIN_DECL = re.compile(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+)(?=\s*\()"
+TYPE_ARGS = r"<(?:[^<>]|<[^<>]*>)*>"
+KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|\$\{[^}\n]*\}|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*')
+KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
                          r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
 JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
                        r"|\b(?:(?:public|protected|private)\s+)?[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
-CALL = re.compile(r"(?:(?P<q>(?:\w+\.)+)|(?P<dot>\.))?\b(?P<name>\w+)\s*(?:<[^>]*>)?\(|::(?P<ref>\w+)")
+CALL = re.compile(rf"(?:(?P<q>(?:\w+\.)+)|(?P<dot>\.))?(?P<name>\b\w+|`[^`\n]+`)\s*(?:{TYPE_ARGS})?\(|::(?P<ref>\w+|`[^`\n]+`)")
 
 
 def _blank_kotlin(text, nested=True):
@@ -433,7 +434,9 @@ def _blank_kotlin(text, nested=True):
             level += 1 if opens else -1 if step == "*/" else 0
             end += 2 if opens or step == "*/" else 1
         keep = m.start() + (m.group(0)[0] in "\"'")
-        out += [text[pos:keep], re.sub(r"[^\n]", " ", text[keep:end])]
+        body = re.sub(r"\$\{([^}\n]*)\}|[^\n]", lambda t: " " if t.group(1) is None else "  " + t.group(1) + " ",
+                      text[keep:end]) if nested and m.group(0)[0] == '"' else re.sub(r"[^\n]", " ", text[keep:end])
+        out += [text[pos:keep], body]
         pos = end
     return "".join(out) + text[pos:]
 

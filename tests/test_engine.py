@@ -551,6 +551,26 @@ class SnippetTest(unittest.TestCase):
             "app/src/ConsentHelper.kt": self.KT_HELPER,
         }), "finding:app/src/ConsentHelper.kt")
 
+    def test_nested_generic_bound_fun_called_from_on_create_passes(self):
+        app = (self.README_APP + "        setup<Int>()\n    }\n    private fun <T : Comparable<T>> setup() {\n"
+               "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_backtick_fun_called_from_on_create_passes(self):
+        app = (self.README_APP + "        `init consent`()\n    }\n    private fun `init consent`() {\n"
+               "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_call_inside_string_template_passes(self):
+        for log in ('Log.d("App", "ready: ${setup()}")', 'Log.d("App", "${format("%s", setup())}")'):
+            with self.subTest(log=log):
+                app = self.README_APP + "        " + log + "\n    }\n" + self.KT_SETUP
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_java_string_is_never_a_template(self):
+        app = self.JAVA_APP + '        Log.d("App", "${setup()}");\n    }\n' + self.JAVA_VOID_SETUP
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 
