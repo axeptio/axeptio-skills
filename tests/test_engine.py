@@ -457,6 +457,23 @@ class SnippetTest(unittest.TestCase):
                "            AxeptioSDK.initialize(this, options);\n        }\n    }\n}\n")
         self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
 
+    def test_multiline_expression_body_called_from_on_create_passes(self):
+        app = (self.README_APP + "        initConsent()\n    }\n    private fun initConsent() =\n"
+               "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_multiline_expression_body_transitive_call_passes(self):
+        app = self.README_APP + "        a()\n    }\n    private fun a() =\n        setup()\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_second_registered_application_does_not_override_pass(self):
+        app = self.README_APP + "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n"
+        self.assertEqual(self.and02({
+            "app/src/App.kt": app,
+            "app/src/main/TestApp.kt": "class TestApp : Application() {\n    override fun onCreate() { super.onCreate() }\n}\n",
+            "app/src/test/AndroidManifest.xml": '<application android:name=".TestApp" />\n',
+        }), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

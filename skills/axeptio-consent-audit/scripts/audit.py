@@ -432,7 +432,8 @@ def _blank_kotlin(text, nested=True):
             opens = nested and step == "/*"
             level += 1 if opens else -1 if step == "*/" else 0
             end += 2 if opens or step == "*/" else 1
-        out += [text[pos:m.start()], re.sub(r"[^\n]", " ", text[m.start():end])]
+        keep = m.start() + (m.group(0)[0] in "\"'")
+        out += [text[pos:keep], re.sub(r"[^\n]", " ", text[keep:end])]
         pos = end
     return "".join(out) + text[pos:]
 
@@ -462,7 +463,8 @@ def _scan(text, java):
         elif tok == "=":
             if stack and stack[-1][0] == "fun" and not stack[-1][4] and paren == stack[-1][3]:
                 stack[-1][5], stack[-1][7] = True, m.start()
-        elif stack and not stack[-1][4] and (stack[-1][5] or tok == ";" and paren == stack[-1][3]):
+        elif stack and not stack[-1][4] and (stack[-1][5] and text[stack[-1][7] + 1:m.start()].strip()
+                                             or tok == ";" and paren == stack[-1][3]):
             stack.pop()[8] = m.start()
     return stack, seen
 
@@ -522,7 +524,7 @@ def c_and02(c: Ctx):
         if arel == rel and fun == "onCreate" and owner == name:
             ok = True
         else:
-            ok = fun in _called_from_on_create(c.repo.files[arel], name, arel.endswith(".java"))
+            ok = ok or fun in _called_from_on_create(c.repo.files[arel], name, arel.endswith(".java"))
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
