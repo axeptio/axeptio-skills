@@ -488,6 +488,69 @@ class SnippetTest(unittest.TestCase):
                 app = self.JAVA_APP + "        " + dead + "\n    }\n}\n"
                 self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
 
+    KT_HELPER = ("import io.axeptio.sdk.AxeptioSDK\nobject ConsentHelper {\n    fun initialize(app: Application) {\n"
+                 "        AxeptioSDK.initialize(app) { token = BuildConfig.T }\n    }\n}\n")
+
+    def test_same_named_fun_in_other_class_holding_init_is_a_finding(self):
+        app = (self.README_APP + "        setup()\n    }\n    private fun setup() { }\n}\nclass MainActivity : AppCompatActivity() {\n"
+               "    fun setup() {\n        AxeptioSDK.initialize(application) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_java_same_named_method_in_nested_class_holding_init_is_a_finding(self):
+        app = (self.JAVA_APP + "        setup();\n    }\n    private void setup() { }\n    static class Inner {\n"
+               "        static void setup() {\n            AxeptioSDK.initialize(app, options);\n        }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_java_qualified_call_to_nested_class_passes(self):
+        app = (self.JAVA_APP + "        Inner.setup(this);\n    }\n    static class Inner {\n"
+               "        static void setup(Application app) {\n            AxeptioSDK.initialize(app, options);\n        }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
+
+    def test_same_name_on_other_receiver_in_other_file_is_a_finding(self):
+        self.assertEqual(self.and02({
+            "app/src/App.kt": self.README_APP + "        MobileAds.initialize(this)\n    }\n}\n",
+            "app/src/ConsentHelper.kt": self.KT_HELPER,
+        }), "finding:app/src/ConsentHelper.kt")
+
+    def test_qualified_call_to_object_in_other_file_passes(self):
+        self.assertEqual(self.and02({
+            "app/src/App.kt": self.README_APP + "        ConsentHelper.initialize(this)\n    }\n}\n",
+            "app/src/ConsentHelper.kt": self.KT_HELPER,
+        }), "pass")
+
+    def test_top_level_fun_in_other_file_called_from_on_create_passes(self):
+        self.assertEqual(self.and02({
+            "app/src/App.kt": self.README_APP + "        initConsent(this)\n    }\n}\n",
+            "app/src/Consent.kt": ("import io.axeptio.sdk.AxeptioSDK\nfun initConsent(app: Application) {\n"
+                                   "    AxeptioSDK.initialize(app) { token = BuildConfig.T }\n}\n"),
+        }), "pass")
+
+    def test_companion_member_called_from_on_create_passes(self):
+        for call in ("setup()", "App.setup()"):
+            with self.subTest(call=call):
+                app = (self.README_APP + "        " + call + "\n    }\n    companion object {\n        fun setup() {\n"
+                       "            AxeptioSDK.initialize(app) { token = BuildConfig.T }\n        }\n    }\n}\n")
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_this_qualified_call_from_on_create_passes(self):
+        app = self.README_APP + "        this.setup()\n    }\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_call_on_other_expression_is_not_a_member_call(self):
+        app = self.README_APP + "        helper().setup()\n    }\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_call_on_unrelated_receiver_in_same_file_is_a_finding(self):
+        app = (self.README_APP + "        MobileAds.setup()\n    }\n}\nclass MainActivity : AppCompatActivity() {\n"
+               "    fun setup() {\n        AxeptioSDK.initialize(application) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_other_member_of_object_in_other_file_is_a_finding(self):
+        self.assertEqual(self.and02({
+            "app/src/App.kt": self.README_APP + "        ConsentHelper.prepare(this)\n    }\n}\n",
+            "app/src/ConsentHelper.kt": self.KT_HELPER,
+        }), "finding:app/src/ConsentHelper.kt")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

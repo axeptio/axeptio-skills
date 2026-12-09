@@ -419,7 +419,7 @@ KOTLIN_DECL = re.compile(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+)
                          r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
 JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
                        r"|\b(?:(?:public|protected|private)\s+)?[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
-CALL = re.compile(r"(?<!super\.)\b(\w+)\s*(?:<[^>]*>)?\(|::(\w+)")
+CALL = re.compile(r"(?:(?P<q>(?:\w+\.)+)|(?P<dot>\.))?\b(?P<name>\w+)\s*(?:<[^>]*>)?\(|::(?P<ref>\w+)")
 
 
 def _blank_kotlin(text, nested=True):
@@ -469,41 +469,56 @@ def _scan(text, java):
     return stack, seen
 
 
-def _enclosing_fun(lines, n, java=False):
-    text = _blank_kotlin("\n".join(lines[:n - 1] + [lines[n - 1].split("AxeptioSDK.initialize(")[0]]), not java)
+def _enclosing_fun(text, java):
     stack, _ = _scan(text, java)
-    funs = [i for i, e in enumerate(stack) if e[0] == "fun"]
-    if not funs:
-        return None
-    owners = [e[1] for e in stack[:funs[-1]] if e[0] != "fun"]
-    return stack[funs[-1]][1], owners[-1] if owners else None
+    funs = [e for e in stack if e[0] == "fun"]
+    return funs[-1] if funs else None
 
 
-def _called_from_on_create(lines, app, java):
-    text = _blank_kotlin("\n".join(lines), not java)
+def _named_owner(e):
+    while e[9] and not e[9][1]:
+        e = e[9]
+    return e[9][1] if e[9] else None
+
+
+def _visible(f, caller, q):
+    if not f[9] or q:
+        return not f[9] or _named_owner(f) in q.split(".")
+    scope = []
+    while caller:
+        scope, caller = scope + [caller], caller[9]
+    return any(f[9] is a or not f[9][1] and f[9][9] is a for a in scope)
+
+
+def _reached(text, app, java):
     seen = _scan(text, java)[1]
     funs = [e for e in seen if e[0] == "fun"]
     decls, bodies, calls = {e[6] for e in funs}, [e for e in seen if e[7] is not None], {}
     for m in CALL.finditer(text):
-        at = m.start(1) if m.group(1) else m.start(2)
+        at = m.start("name") if m.group("name") else m.start("ref")
+        q = m.group("q") or ("?" if m.group("dot") else "")
         if at not in decls:
             inner = max((e for e in bodies if e[7] < at < e[8]), key=lambda e: e[7], default=None)
-            calls.setdefault(id(inner), set()).add(m.group(1) or m.group(2))
-    todo = [e for e in funs if e[1] == "onCreate" and e[9] and e[9][0] == "owner" and e[9][1] == app]
-    done, called = set(), set()
-    while todo:
-        e = todo.pop()
-        if id(e) not in done:
-            done.add(id(e))
-            new = calls.get(id(e), set()) - called
-            called |= new
-            todo += [f for f in funs if f[1] in new]
-    return called
+            calls.setdefault(id(inner), []).append((m.group("name") or m.group("ref"), "" if q == "this." else q))
+    reached = [e for e in funs if e[1] == "onCreate" and e[9] and e[9][1] == app]
+    ids, made = {id(e) for e in reached}, []
+    for e in reached:
+        for name, q in calls.get(id(e), []):
+            made.append((name, q))
+            for f in funs:
+                if f[1] == name and id(f) not in ids and _visible(f, e, q):
+                    ids.add(id(f))
+                    reached.append(f)
+    return reached, made
 
 
 def c_and02(c: Ctx):
+    texts = {}
+    for rel in c.repo.files:
+        if rel.endswith((".kt", ".java")):
+            texts[rel] = _blank_kotlin("\n".join(c.repo.files[rel]), not rel.endswith(".java"))
     inits = [(rel, n, line) for rel, n, line in c.repo.grep(r"AxeptioSDK\.initialize\(", {".kt", ".java"})
-             if "AxeptioSDK.initialize(" in _blank_kotlin("\n".join(c.repo.files[rel]), not rel.endswith(".java")).split("\n")[n - 1]]
+             if "AxeptioSDK.initialize(" in texts[rel].split("\n")[n - 1]]
     if not inits:
         c.absent("AND-02", "AxeptioSDK.initialize", r"AxeptioSDK")
         return
@@ -511,21 +526,21 @@ def c_and02(c: Ctx):
         c.emit("AND-02", "finding", inits)
         return
     rel, n, _ = inits[0]
+    lines = texts[rel].split("\n")
+    at = sum(len(line) + 1 for line in lines[:n - 1]) + lines[n - 1].index("AxeptioSDK.initialize(")
+    target = _enclosing_fun(texts[rel][:at], rel.endswith(".java"))
     apps = c.repo.grep(r"class\s+(\w+)\s*(?::\s*Application\(\)|extends\s+Application\b)", {".kt", ".java"})
     ok = False
     for arel, _, aline in apps:
         name = re.search(r"class\s+(\w+)", aline).group(1)
-        registered = c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"})
-        if not registered:
+        if not target or not c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"}):
             continue
-        enclosing = _enclosing_fun(c.repo.files[rel], n, rel.endswith(".java"))
-        if not enclosing:
-            continue
-        fun, owner = enclosing
-        if arel == rel and fun == "onCreate" and owner == name:
-            ok = True
+        reached, made = _reached(texts[arel], name, arel.endswith(".java"))
+        if arel == rel:
+            ok = ok or any(r[6] == target[6] for r in reached)
         else:
-            ok = ok or fun in _called_from_on_create(c.repo.files[arel], name, arel.endswith(".java"))
+            owner = _named_owner(target)
+            ok = ok or any(m == target[1] and (owner is None or owner in q.split(".")) for m, q in made)
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
