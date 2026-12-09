@@ -7,7 +7,7 @@ description: Audit an app's existing Axeptio consent integration (iOS or Android
 
 **Goal:** a read-only audit of the user's code. It ends with an updated `axeptio-consent-audit.md`: every finding has a stable ID, a severity, a `file:line` and the guide section it breaks.
 
-**Source of truth:** the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/master/docs). It targets mobile API 0.28.0, SDK 1.5.0 and guide commit `0361352`. `/mobile/*` is unversioned and changes in place: check `GET /mobile/changelog`.
+**Source of truth:** the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/master/docs). It targets mobile API 0.28.0, SDK 1.5.0 and guide tag `v0.2.0`. `/mobile/*` is unversioned and changes in place: check `GET /mobile/changelog`.
 
 **Rules:**
 

@@ -36,4 +36,4 @@ Ignore pre-releases (`-beta`, `-rc`). Compare versions as semver, not as strings
 
 ## Skill freshness (header warning, never a finding)
 
-This skill targets mobile API **0.28.0** and SDK **1.5.0**, against guide commit `0361352` (`guide_commit` in `scripts/checks.json`). If the live changelog shows a higher API version, a newer SDK is released, or the guide head moved past that commit, write in the report header: "Skill may be stale: <what moved>. Re-check the linked guide sections." Then run the audit normally. The app's own SDK version never makes the skill stale; VER-01 reports it.
+This skill targets mobile API **0.28.0** and SDK **1.5.0**, against guide tag `v0.2.0` (`guide_ref` in `scripts/checks.json`). If the live changelog shows a higher API version, a newer SDK is released, or the guide has a release tag newer than `v0.2.0` (the last row of its `docs/compatibility.md`), write in the report header: "Skill may be stale: <what moved>. Re-check the linked guide sections." Then run the audit normally. The app's own SDK version never makes the skill stale; VER-01 reports it.

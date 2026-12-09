@@ -1,5 +1,5 @@
 {
- "guide_commit": "0361352",
+ "guide_ref": "v0.2.0",
  "sections": [
   "native-android#versions", "native-android#requirements", "native-android#install", "native-android#initialise",
   "native-android#keep-the-token-in-localproperties", "native-android#use-staging-in-debug-builds-only",
