@@ -71,7 +71,7 @@ class FixtureTest(unittest.TestCase):
 
     def test_meta_carries_guide_commit(self):
         res = audit.scan(FIXTURES / "android-compliant", LATEST)
-        self.assertEqual(res["meta"]["guide_commit"], "117ad2d")
+        self.assertEqual(res["meta"]["guide_commit"], "0361352")
         self.assertNotIn("guide_ref", res["meta"])
 
 

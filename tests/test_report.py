@@ -13,7 +13,7 @@ import audit
 import report
 
 META = {"platforms": ["android"], "flows": ["brands"], "sdk_versions": {"android": "1.5.0"},
-        "evidence": {"android": "app/build.gradle.kts:3"}, "latest": {"android": "1.5.0"}, "guide_commit": "117ad2d"}
+        "evidence": {"android": "app/build.gradle.kts:3"}, "latest": {"android": "1.5.0"}, "guide_commit": "0361352"}
 
 
 def res(cid, outcome="finding", file="a.kt", lines=(3,), evidence="x = 1", sev="HIGH", definition="d1", reason=None):
@@ -45,7 +45,7 @@ class ReportTest(unittest.TestCase):
 
     def test_header_names_the_guide_commit(self):
         text = report.render(doc(res("AUTH-01")), None, "2026-12-01", "aaa1111", "demo")
-        self.assertIn("- Guide: headless-cmp-client `117ad2d`\n", text)
+        self.assertIn("- Guide: headless-cmp-client `0361352`\n", text)
         self.assertNotIn("330e460", text)
 
     def test_first_run_is_new(self):

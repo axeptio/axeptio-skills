@@ -8,7 +8,7 @@ import audit
 
 
 RETIRED = {"HDR-11"}  # MSK-531: production runs mobile API 0.28.0, which infers the OS from userAgent.
-GUIDE_COMMIT = "117ad2d"  # MSK-531: headless-cmp-client master after PR #22 (SDK 1.5.0, API 0.28.0).
+GUIDE_COMMIT = "0361352"  # MSK-528: headless-cmp-client after PR #26 (Android token and staging sections; SDK 1.5.0, API 0.28.0).
 GUIDE_LINK = re.compile(r"https://github\.com/axeptio/headless-cmp-client/(?:blob|tree)/([^/\s)#>\"]+)")
 
 

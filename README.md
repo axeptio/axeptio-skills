@@ -11,7 +11,7 @@ Both skills point to the [Axeptio headless CMP integration guide](https://github
 
 ## Versions
 
-The skills target mobile API **0.28.0**, native SDK **1.5.0** against guide commit `117ad2d` (the `guide_commit` in `skills/axeptio-consent-audit/scripts/checks.json`). The `/mobile/*` API is unversioned and changes in place, so check `GET https://headless-api.axeptio.tech/mobile/changelog` before you rely on a detail. The audit resolves the latest SDK and API versions live, and warns when the skill is behind them.
+The skills target mobile API **0.28.0**, native SDK **1.5.0** against guide commit `0361352` (the `guide_commit` in `skills/axeptio-consent-audit/scripts/checks.json`). The `/mobile/*` API is unversioned and changes in place, so check `GET https://headless-api.axeptio.tech/mobile/changelog` before you rely on a detail. The audit resolves the latest SDK and API versions live, and warns when the skill is behind them.
 
 ## Install
 
