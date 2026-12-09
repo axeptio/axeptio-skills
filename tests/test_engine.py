@@ -639,6 +639,122 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual(self.and02({"app/src/App.kt": app,
                                      "app/src/test/AndroidManifest.xml": '<application android:name=".TestApp" />\n'}), "pass")
 
+    KT_MANAGER = ("import io.axeptio.sdk.AxeptioSDK\nclass ConsentManager @Inject constructor() {\n    fun init(app: Application) {\n"
+                  "        AxeptioSDK.initialize(app) { token = BuildConfig.T }\n    }\n}\n")
+    KT_APP_HEAD = "import io.axeptio.sdk.AxeptioSDK\n@HiltAndroidApp\nclass App : Application() {\n"
+
+    def kt_app(self, members, body):
+        return self.KT_APP_HEAD + members + "    override fun onCreate() {\n        super.onCreate()\n" + body + "    }\n}\n"
+
+    def test_injected_instance_call_from_on_create_passes(self):
+        app = self.kt_app("    @Inject lateinit var consentManager: ConsentManager\n", "        consentManager.init(this)\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app, "app/src/ConsentManager.kt": self.KT_MANAGER}), "pass")
+
+    def test_constructed_instance_call_from_on_create_passes(self):
+        for members, body in (("", "        ConsentManager().init(this)\n"),
+                              ("    private val consent by lazy { ConsentManager() }\n", "        consent.init(this)\n"),
+                              ("", "        get<ConsentManager>().init(this)\n")):
+            with self.subTest(body=body):
+                app = self.kt_app(members, body)
+                self.assertEqual(self.and02({"app/src/App.kt": app, "app/src/ConsentManager.kt": self.KT_MANAGER}), "pass")
+        same_file = self.kt_app("", "        ConsentManager().init(this)\n") + self.KT_MANAGER.split("\n", 1)[1]
+        self.assertEqual(self.and02({"app/src/App.kt": same_file}), "pass")
+
+    def test_instance_of_other_type_is_a_finding(self):
+        for member in ("    @Inject lateinit var ads: AdsManager\n", "    private val ads by lazy { AdsManager() }\n",
+                       "    private val ads = AdsManager()\n", "    private val ads = get<AdsManager>()\n"):
+            with self.subTest(member=member):
+                app = self.kt_app(member, "        ads.init(this)\n")
+                self.assertEqual(self.and02({"app/src/App.kt": app, "app/src/ConsentManager.kt": self.KT_MANAGER}),
+                                 "finding:app/src/ConsentManager.kt")
+
+    def test_unqualified_call_to_member_in_other_file_is_a_finding(self):
+        app = self.kt_app("", "        init(this)\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app, "app/src/ConsentManager.kt": self.KT_MANAGER}),
+                         "finding:app/src/ConsentManager.kt")
+
+    def test_object_member_on_lowercase_receiver_is_a_finding(self):
+        self.assertEqual(self.and02({
+            "app/src/App.kt": self.README_APP + "        helper.initialize(this)\n    }\n}\n",
+            "app/src/ConsentHelper.kt": self.KT_HELPER,
+        }), "finding:app/src/ConsentHelper.kt")
+
+    def test_extension_fun_called_on_expression_passes(self):
+        app = (self.README_APP + "        (this as Context).setup()\n    }\n}\nfun Context.setup() {\n"
+               "    " + self.KT_INIT + "\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_let_receiver_on_own_member_passes(self):
+        app = self.README_APP + "        this.let { it.setup() }\n    }\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    KT_TOP_INIT = "fun initialize(app: Application) {\n    AxeptioSDK.initialize(app) { token = BuildConfig.T }\n}\n"
+
+    def test_top_level_fun_called_on_other_receiver_is_a_finding(self):
+        on_create = self.README_APP + "        MobileAds.initialize(this)\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": on_create + self.KT_TOP_INIT}), "finding:app/src/App.kt")
+        on_expr = self.README_APP + "        MobileAds.getInstance().initialize(this)\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": on_expr + self.KT_TOP_INIT}), "finding:app/src/App.kt")
+        self.assertEqual(self.and02({"app/src/App.kt": on_create,
+                                     "app/src/Consent.kt": "import io.axeptio.sdk.AxeptioSDK\n" + self.KT_TOP_INIT}),
+                         "finding:app/src/Consent.kt")
+
+    def test_package_qualified_top_level_fun_passes(self):
+        on_create = self.README_APP + "        com.acme.consent.initialize(this)\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": on_create,
+                                     "app/src/Consent.kt": "import io.axeptio.sdk.AxeptioSDK\n" + self.KT_TOP_INIT}), "pass")
+
+    def test_template_lambda_in_fun_above_on_create_passes(self):
+        for member in ('    private fun dump() { Log.d("t", "${modules.joinToString { it.name }}") }\n',
+                       '    private val tag = "${if (debug) "}" else ""}"\n'):
+            with self.subTest(member=member):
+                app = self.README_APP.replace("class App : Application() {\n", "class App : Application() {\n" + member)
+                app += "        " + self.KT_INIT + "\n    }\n}\n"
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_template_lambda_does_not_hide_init_block(self):
+        app = (self.README_APP + '        Log.d("t", "${names.joinToString { it }}")\n    }\n'
+               "    init { AxeptioSDK.initialize(app) { } }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_deeply_nested_generic_bound_fun_passes(self):
+        for call in ("setup<Int>()", "setup<Map<String, List<Int>>>()"):
+            with self.subTest(call=call):
+                app = (self.README_APP + "        " + call + "\n    }\n    private fun <T : Map<String, List<T>>> setup() {\n"
+                       "        " + self.KT_INIT + "\n    }\n}\n")
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_escaped_template_is_not_a_call(self):
+        app = self.README_APP + '        Log.d("t", "\\${setup()}")\n    }\n' + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    JAVA_APP_CALLS = ("import io.axeptio.sdk.AxeptioSDK;\npublic class App extends Application {\n    @Override\n"
+                      "    public void onCreate() {\n        super.onCreate();\n")
+
+    def test_java_enum_singleton_call_passes(self):
+        self.assertEqual(self.and02({
+            "app/src/App.java": self.JAVA_APP_CALLS + "        ConsentInit.INSTANCE.start(this);\n    }\n}\n",
+            "app/src/ConsentInit.java": ("import io.axeptio.sdk.AxeptioSDK;\npublic enum ConsentInit {\n    INSTANCE;\n"
+                                         "    public void start(Application a) { AxeptioSDK.initialize(a, options); }\n}\n"),
+        }), "pass")
+
+    def test_java_interface_static_call_passes(self):
+        self.assertEqual(self.and02({
+            "app/src/App.java": self.JAVA_APP_CALLS + "        ConsentInit.start(this);\n    }\n}\n",
+            "app/src/ConsentInit.java": ("import io.axeptio.sdk.AxeptioSDK;\npublic interface ConsentInit {\n"
+                                         "    static void start(Application a) { AxeptioSDK.initialize(a, options); }\n}\n"),
+        }), "pass")
+
+    def test_java_statement_block_in_instance_initializer_is_not_a_method(self):
+        app = (self.JAVA_APP_CALLS + "        synchronized (lock) { }\n    }\n"
+               "    { if (debug) log(); else synchronized (lock) { AxeptioSDK.initialize(this, options); } }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_backtick_function_reference_passes(self):
+        app = (self.README_APP + "        Handler(mainLooper).post(::`init consent`)\n    }\n    private fun `init consent`() {\n"
+               "        " + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

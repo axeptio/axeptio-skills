@@ -415,17 +415,19 @@ def c_token(cid, plat):
     return run
 
 
-TYPE_ARGS = r"<(?:[^<>]|<[^<>]*>)*>"
+TYPE_ARGS = r"<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>"
+TEMPLATE = r'\$\{(?:[^{}"\n]|"[^"\n]*"|\{[^{}\n]*\})*\}'
+INSTANCE_KINDS = {"class", "interface", "enum"}
 KOTLIN_NOISE = re.compile(r"""
     \"\"\"[\s\S]*?\"\"\"
-  | "(?:\\.|\$\{[^}\n]*\}|[^"\\\n])*"
+  | "(?:\\.|""" + TEMPLATE + r"""|[^"\\\n])*"
   | '(?:\\.|[^'\\\n])*'
   | //[^\n]*
   | /\*
 """, re.VERBOSE)
-KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
-                         r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
-JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
+KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:(?P<recv>[\w<>?,. ]+)\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
+                         r"|\b(?P<okind>class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
+JAVA_DECL = re.compile(r"\b(?P<okind>class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
                        r"|\b[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
 CALL = re.compile(rf"""
     (?: (?P<q>(?:\w+\.)+) | (?P<dot>\.) )?
@@ -446,6 +448,12 @@ class Decl:
     opened: bool = False
     expr: bool = False
     body_start: int | None = None
+    okind: str | None = None
+    recv: str | None = None
+
+
+def _keep_template(t):
+    return "  " + _blank_kotlin(t.group(1)[2:-1]) + " " if t.group(1) else " " * len(t.group(0))
 
 
 def _blank_kotlin(text, nested=True):
@@ -459,8 +467,8 @@ def _blank_kotlin(text, nested=True):
             level += 1 if opens else -1 if step == "*/" else 0
             end += 2 if opens or step == "*/" else 1
         keep = m.start() + (m.group(0)[0] in "\"'")
-        body = re.sub(r"\$\{([^}\n]*)\}|[^\n]", lambda t: " " if t.group(1) is None else "  " + t.group(1) + " ",
-                      text[keep:end]) if nested and m.group(0)[0] == '"' else re.sub(r"[^\n]", " ", text[keep:end])
+        body = re.sub(rf"\\.|({TEMPLATE})|[^\n]", _keep_template, text[keep:end]) if nested and m.group(0)[0] == '"' \
+            else re.sub(r"[^\n]", " ", text[keep:end])
         out += [text[pos:keep], body]
         pos = end
     return "".join(out) + text[pos:]
@@ -478,7 +486,7 @@ def _scan(text, java):
             if java and m.group("fun") and not (top and top.kind == "owner" and depth == top.depth + 1):
                 continue
             stack.append(Decl("fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren,
-                              m.start("fun"), top, len(text)))
+                              m.start("fun"), top, len(text), okind=m.group("okind"), recv=m.groupdict().get("recv")))
             seen.append(stack[-1])
         elif tok == "{":
             depth += 1
@@ -511,9 +519,20 @@ def _named_owner(e):
     return e.parent.name if e.parent else None
 
 
-def _visible(f, caller, q):
-    if not f.parent or q:
-        return not f.parent or _named_owner(f) in q.split(".")
+def _instance_of(text, q, prefix, owner):
+    if q == "?":
+        return bool(re.search(rf"(?:\b{owner}|\bget\s*<\s*{owner}\s*>)\s*\([^()]*\)\s*$", prefix))
+    recv = q.split(".")[0]
+    typed = re.search(rf"\b{recv}\s*(?::|=|by\s+lazy\s*\{{)\s*(?:get\s*<\s*)?([A-Z]\w*)", text)
+    return recv[:1].islower() and recv != "super" and (not typed or typed.group(1) == owner)
+
+
+def _visible(f, caller, q, text, prefix):
+    if not f.parent:
+        return f.recv is not None or q != "?" and all(s[:1].islower() for s in q.split(".")[:-1])
+    if q:
+        return (_named_owner(f) in q.split(".")
+                or f.parent.okind in INSTANCE_KINDS and _instance_of(text, q, prefix, f.parent.name))
     scope = []
     while caller:
         scope, caller = scope + [caller], caller.parent
@@ -529,14 +548,15 @@ def _reached(text, app, java):
         q = m.group("q") or ("?" if m.group("dot") else "")
         if at not in decls:
             inner = max((e for e in bodies if e.body_start < at < e.body_end), key=lambda e: e.body_start, default=None)
-            calls.setdefault(inner, []).append((m.group("name") or m.group("ref"), "" if q == "this." else q))
+            calls.setdefault(inner, []).append((m.group("name") or m.group("ref"), q,
+                                                text[max(0, m.start() - 200):m.start()]))
     reached = [e for e in funs if e.name == "onCreate" and e.parent and e.parent.name == app]
     done, made = set(reached), []
     for e in reached:
-        for name, q in calls.get(e, []):
-            made.append((name, q))
+        for name, q, prefix in calls.get(e, []):
+            made.append((name, q, prefix))
             for f in funs:
-                if f.name == name and f not in done and _visible(f, e, q):
+                if f.name == name and f not in done and _visible(f, e, q, text, prefix):
                     done.add(f)
                     reached.append(f)
     return reached, made
@@ -546,9 +566,9 @@ def _reaches_in_app_file(reached, target):
     return any(r.at == target.at for r in reached)
 
 
-def _reaches_in_other_file(made, target):
-    owner = _named_owner(target)
-    return any(name == target.name and (owner is None or owner in q.split(".")) for name, q in made)
+def _reaches_in_other_file(made, target, text):
+    return any(name == target.name and (_visible(target, None, q, text, prefix) if q else not target.parent)
+               for name, q, prefix in made)
 
 
 def c_and02(c: Ctx):
@@ -578,7 +598,7 @@ def c_and02(c: Ctx):
         if arel == rel:
             ok = ok or _reaches_in_app_file(reached, target)
         else:
-            ok = ok or _reaches_in_other_file(made, target)
+            ok = ok or _reaches_in_other_file(made, target, texts[arel])
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
