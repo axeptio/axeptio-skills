@@ -908,6 +908,37 @@ class SnippetTest(unittest.TestCase):
                "        " + self.KT_INIT + "\n    }\n}\n")
         self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
 
+    KT_TOP_SETUP = "fun setup() {\n    AxeptioSDK.initialize(app) { token = BuildConfig.T }\n}\n"
+
+    def test_receiver_call_does_not_reach_top_level_fun(self):
+        for call in ("this.setup()", "super.setup()"):
+            with self.subTest(call=call):
+                app = self.README_APP + "        " + call + "\n    }\n}\n" + self.KT_TOP_SETUP
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+                self.assertEqual(self.and02({"app/src/App.kt": self.README_APP + "        " + call + "\n    }\n}\n",
+                                             "app/src/Setup.kt": "import io.axeptio.sdk.AxeptioSDK\n" + self.KT_TOP_SETUP}),
+                                 "finding:app/src/Setup.kt")
+
+    def test_generic_call_argument_counts_once(self):
+        app = (self.README_APP + "        setup(mapOf<String, Int>())\n    }\n    private fun setup(value: Any) {\n        "
+               + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_relational_call_arguments_count_twice(self):
+        app = (self.README_APP + "        setup(a < b, c > d)\n    }\n    private fun setup(x: Boolean, y: Boolean) {\n        "
+               + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_inline_lambda_in_on_create_passes(self):
+        for call in ("Handler(mainLooper).post { setup() }", "run { setup() }", "with(this) { setup() }"):
+            with self.subTest(call=call):
+                app = self.README_APP + "        " + call + "\n    }\n" + self.KT_SETUP
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_bodiless_fun_does_not_take_a_lambda_property(self):
+        app = self.KT_ABSTRACT_APP + "    private val start = { AxeptioSDK.initialize(this) { } }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

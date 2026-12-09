@@ -428,6 +428,7 @@ KOTLIN_NOISE = re.compile(r"""
 KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:(?P<recv>[\w<>?,. ]+)\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
                          r"|\b(?P<okind>class|interface|object)\s+(?P<owner>\w+)|\b(?:(?P<comp>companion)\s+)?(?P<anon>object)\b"
                          r"|\b(?P<prop>(?:val|var)\b|init\b(?=\s*\{)|constructor\b(?=\s*\())|[{}()=;\n]")
+CALL_TYPE_ARGS = re.compile(r"<(?:[\w\s,.?*]|<(?:[\w\s,.?*]|<[\w\s,.?*]*>)*>)*>")
 JAVA_DECL = re.compile(r"\b(?P<okind>class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
                        r"|\b[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
 CALL = re.compile(rf"""
@@ -455,10 +456,14 @@ class Decl:
 
 
 def _args(text, i, angles=False):
-    depth, start, parts = 0, i + 1, []
-    for j in range(i, len(text)):
+    depth, start, parts, j = 0, i + 1, [], i - 1
+    while j + 1 < len(text):
+        j += 1
         ch = text[j]
-        if ch in "([{" or angles and ch == "<":
+        generic = ch == "<" and not angles and re.match(r"\w", text[j - 1]) and CALL_TYPE_ARGS.match(text, j)
+        if generic:
+            j = generic.end() - 1
+        elif ch in "([{" or angles and ch == "<":
             depth += 1
         elif ch in ")]}" or angles and ch == ">" and text[j - 1] != "-":
             depth -= 1
@@ -592,9 +597,10 @@ def _instance_of(text, q, prefix, owner):
 
 
 def _visible(f, caller, q, text, prefix):
-    q = "" if q == "this." else q
     if not f.parent:
-        return f.recv is not None or q != "?" and all(s[:1].islower() for s in q.split(".")[:-1])
+        receiver = q == "?" or q.split(".")[0] in ("this", "super")
+        return f.recv is not None or not receiver and all(s[:1].islower() for s in q.split(".")[:-1])
+    q = "" if q == "this." else q
     if q:
         return (_named_owner(f) in q.split(".")
                 or f.parent.okind in INSTANCE_KINDS and _instance_of(text, q, prefix, f.parent.name))
