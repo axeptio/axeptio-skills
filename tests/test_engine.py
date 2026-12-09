@@ -71,7 +71,7 @@ class FixtureTest(unittest.TestCase):
 
     def test_meta_carries_guide_commit(self):
         res = audit.scan(FIXTURES / "android-compliant", LATEST)
-        self.assertEqual(res["meta"]["guide_commit"], "0361352")
+        self.assertEqual(res["meta"]["guide_commit"], "551ab17")
         self.assertNotIn("guide_ref", res["meta"])
 
 
@@ -360,6 +360,62 @@ class SnippetTest(unittest.TestCase):
             "app/src/Main.kt": "import io.axeptio.sdk.AxeptioSDK\nwhen (s) {\n    is ConsentStatus.ConfigFetchFailed -> Unit\n}\n",
         })
         self.assertEqual(got["AND-05"], "finding:app/src/Main.kt")
+
+    # MSK-546: AND-05 checks the retry policy of native-android#retry-after-configfetchfailed.
+    RETRY = {
+        "gate": "        if (error !is AxeptioError.Network) return\n",
+        "limit": "        if (attempts >= maxAttempts) return\n",
+        "backoff": "            delay(backoffMs[attempts - 1])\n",
+        "online": "            awaitValidatedNetwork()\n",
+    }
+
+    def retry_starter(self, drop=()):
+        parts = {k: ("" if k in drop else v) for k, v in self.RETRY.items()}
+        return ("import io.axeptio.sdk.AxeptioSDK\nimport io.axeptio.sdk.model.AxeptioError\n"
+                "class AxeptioStarter(private val app: Application) {\n"
+                "    private val maxAttempts = 3\n    private val backoffMs = listOf(2_000L, 4_000L, 8_000L)\n"
+                "    private var attempts = 0\n    private var lastError: AxeptioError? = null\n"
+                "    fun start() {\n        AxeptioSDK.consentStatusFlow.onEach { status ->\n"
+                "            when (status) {\n                is ConsentStatus.Ready -> attempts = 0\n"
+                "                ConsentStatus.ConfigFetchFailed -> {\n                    retryIfAllowed()\n"
+                "                }\n                else -> Unit\n            }\n        }.launchIn(scope)\n    }\n"
+                "    private fun retryIfAllowed() {\n        val error = lastError ?: return\n"
+                + parts["gate"] + parts["limit"] +
+                "        attempts++\n        scope.launch {\n" + parts["online"] + parts["backoff"] +
+                "            AxeptioSDK.shutdown()\n            initializeSdk()\n        }\n    }\n"
+                "    private fun initializeSdk() {\n        lastError = null\n"
+                "        AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n    }\n"
+                "    private suspend fun awaitValidatedNetwork() {\n"
+                "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return\n"
+                "    }\n}\n")
+
+    def test_config_fetch_failed_retry_following_the_guide_passes(self):
+        got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": self.retry_starter()})
+        self.assertEqual(got["AND-05"], "pass")
+
+    def test_config_fetch_failed_retry_looping_on_invalid_auth_token_is_a_finding(self):
+        # No AxeptioError.Network gate and no counter: on a bad token (HTTP 401) the retry loops forever.
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {"app/build.gradle.kts": self.GRADLE, "app/src/Main.kt": (
+                "import io.axeptio.sdk.AxeptioSDK\nAxeptioSDK.consentStatusFlow.collect { s ->\n"
+                "    if (s is ConsentStatus.ConfigFetchFailed) {\n        delay(2_000L)\n"
+                "        AxeptioSDK.shutdown()\n        AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n"
+                "    }\n}\n")})
+            rows = [r for r in audit.scan(d, LATEST)["results"] if r["id"] == "AND-05"]
+        self.assertEqual([(r["outcome"], r["file"]) for r in rows], [("finding", "app/src/Main.kt")])
+        self.assertIn("AxeptioError.Network", rows[0]["evidence"])
+        self.assertIn("attempt limit", rows[0]["evidence"])
+
+    def test_config_fetch_failed_retry_missing_one_policy_step_is_a_finding(self):
+        for step in self.RETRY:
+            with self.subTest(missing=step):
+                got = self.scan({"app/build.gradle.kts": self.GRADLE,
+                                 "app/src/AxeptioStarter.kt": self.retry_starter(drop={step})})
+                self.assertEqual(got["AND-05"], "finding:app/src/AxeptioStarter.kt")
+
+    def test_and05_rule_change_retires_old_findings(self):
+        self.assertEqual(audit.REVISION.get("AND-05"), 2)
 
     def test_auth_token_value_in_a_log_is_masked(self):
         with tempfile.TemporaryDirectory() as d:

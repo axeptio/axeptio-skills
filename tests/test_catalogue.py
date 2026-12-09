@@ -8,7 +8,7 @@ import audit
 
 
 RETIRED = {"HDR-11"}  # MSK-531: production runs mobile API 0.28.0, which infers the OS from userAgent.
-GUIDE_COMMIT = "0361352"  # MSK-528: headless-cmp-client after PR #26 (Android token and staging sections; SDK 1.5.0, API 0.28.0).
+GUIDE_COMMIT = "551ab17"  # MSK-546: headless-cmp-client PR #27 (Android retry after ConfigFetchFailed; SDK 1.5.0, API 0.28.0).
 GUIDE_LINK = re.compile(r"https://github\.com/axeptio/headless-cmp-client/(?:blob|tree)/([^/\s)#>\"]+)")
 
 
@@ -55,6 +55,13 @@ class CatalogueTest(unittest.TestCase):
         text = "\n".join(f.read_text() for f in REFERENCES.glob("*.md"))
         for cid in RETIRED:
             self.assertRegex(text, rf"{cid}.*[Rr]etired", cid)
+
+    def test_and05_links_the_retry_policy_section(self):
+        # MSK-546: AND-05 checks the policy of native-android#retry-after-configfetchfailed.
+        and05 = next(c for c in self.checks if c["id"] == "AND-05")
+        self.assertIn("native-android.md#retry-after-configfetchfailed", and05["guide"])
+        row = next(l for l in (REFERENCES / "platform-android-sdk.md").read_text().splitlines() if l.startswith("| AND-05 |"))
+        self.assertIn("native-android.md#retry-after-configfetchfailed", row)
 
     def test_guide_links_point_to_the_guide(self):
         for c in self.checks:

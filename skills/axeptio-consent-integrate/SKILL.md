@@ -7,7 +7,7 @@ description: Integrate Axeptio consent into an app, step by step, following the 
 
 **Goal:** a working Axeptio consent integration in the user's codebase. It is verified on staging, then checked with the audit skill.
 
-**Source of truth:** the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/master/docs). Read each linked section before you write code, and follow it. Do not invent API shapes. This skill targets mobile API 0.28.0, SDK 1.5.0 and guide commit `0361352`. `/mobile/*` changes in place: before you start, fetch the changelog from both hosts (`https://staging-api.axeptio.tech/mobile/changelog` and `https://headless-api.axeptio.tech/mobile/changelog`). Build for what staging serves, and stay compatible with what production serves.
+**Source of truth:** the [Axeptio headless CMP integration guide](https://github.com/axeptio/headless-cmp-client/tree/master/docs). Read each linked section before you write code, and follow it. Do not invent API shapes. This skill targets mobile API 0.28.0, SDK 1.5.0 and guide commit `551ab17`. `/mobile/*` changes in place: before you start, fetch the changelog from both hosts (`https://staging-api.axeptio.tech/mobile/changelog` and `https://headless-api.axeptio.tech/mobile/changelog`). Build for what staging serves, and stay compatible with what production serves.
 
 **Rules:**
 

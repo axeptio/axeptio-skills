@@ -42,7 +42,7 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           repository: axeptio/headless-cmp-client
-          ref: 0361352c0984b2be53a7aba754c7b138832962cb
+          ref: 551ab17e4f83d09db8b126f9e682c9866aaa2e44
           path: .guide
       - name: Guide links resolve and guide sections match the rules snapshot
         run: python .github/scripts/check_links.py .guide --sections tests/guide-sections.json

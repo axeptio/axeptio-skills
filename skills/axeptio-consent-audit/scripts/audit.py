@@ -23,7 +23,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 2}
+REVISION: dict[str, int] = {"AUTH-04": 2, "AND-05": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -478,13 +478,45 @@ def _init_helpers(c: Ctx, init_rx, fn_rx) -> set:
     return names
 
 
-def _retries(c: Ctx, hit, init_rx, fn_rx, need_shutdown) -> bool:
+def _retries(c: Ctx, hit, init_rx, fn_rx) -> bool:
     rel, n, _ = hit
     window = c.repo.files[rel][n - 1:n + 6]
     calls = [init_rx] + [rf"(?<!fun )(?<!func )\b{h}\(" for h in _init_helpers(c, init_rx, fn_rx)]
-    if need_shutdown and not any("shutdown(" in l for l in window):
-        return False
     return any(re.search(rx, l) for l in window for rx in calls)
+
+
+# native-android#retry-after-configfetchfailed: what the retry must do, and what its absence costs.
+RETRY_POLICY = (
+    (r"\bAxeptioError\.Network\b", "no AxeptioError.Network gate"),
+    (r"(?i)\w*(?:attempt|retr(?:y|ies)|tries)\w*\s*(?:<|>|<=|>=)\s*\w+", "no attempt limit"),
+    (r"\bdelay\(|\bpostDelayed\(|Thread\.sleep\(", "no backoff delay"),
+    (r"NET_CAPABILITY_VALIDATED", "no validated-network wait"),
+)
+
+
+def _kt_bodies(c: Ctx) -> dict:
+    """Kotlin function name -> its body: the lines from its `fun` to the next `fun` of the same file."""
+    bodies: dict[str, list[str]] = {}
+    for rel, lines in c.repo.files.items():
+        if not rel.endswith(".kt"):
+            continue
+        starts = [(i, m.group(1)) for i, l in enumerate(lines) for m in [re.search(KT_FUN, l)] if m]
+        for (i, name), nxt in zip(starts, starts[1:] + [(len(lines), None)]):
+            bodies.setdefault(name, []).extend(lines[i:nxt[0]])
+    return bodies
+
+
+def _reach(lines, bodies) -> list[str]:
+    """The lines plus the bodies of every local function they call, transitively."""
+    out, seen, todo = list(lines), set(), list(lines)
+    while todo:
+        line = todo.pop()
+        for name in re.findall(r"(?<!fun )\b(\w+)\(", line):
+            if name in bodies and name not in seen:
+                seen.add(name)
+                out.extend(bodies[name])
+                todo.extend(bodies[name])
+    return out
 
 
 def c_and05(c: Ctx):
@@ -492,18 +524,29 @@ def c_and05(c: Ctx):
     if not hits:
         c.absent("AND-05", "ConfigFetchFailed handling", r"consentStatusFlow", r"AxeptioSDK\.initialize")
         return
-    # The handler must shut the SDK down, then re-initialise, directly or through a helper.
-    if any(_retries(c, h, r"AxeptioSDK\.initialize\(", KT_FUN, True) for h in hits):
-        c.emit("AND-05", "pass")
-    else:
+    bodies = _kt_bodies(c)
+    best = None
+    for rel, n, line in hits:
+        scope = _reach(c.repo.files[rel][n - 1:n + 6], bodies)
+        # The handler must shut the SDK down, then re-initialise, directly or through helpers.
+        if not (any("shutdown(" in l for l in scope) and any(re.search(r"AxeptioSDK\.initialize\(", l) for l in scope)):
+            continue
+        missing = [why for rx, why in RETRY_POLICY if not any(re.search(rx, l) for l in scope)]
+        if not missing:
+            c.emit("AND-05", "pass")
+            return
+        best = best or ((rel, n, line), missing)
+    if best is None:
         c.emit("AND-05", "finding", hits[:1], evidence="ConfigFetchFailed without shutdown() and initialize()")
+    else:
+        c.emit("AND-05", "finding", [best[0]], evidence="ConfigFetchFailed retry: " + "; ".join(best[1]))
 
 
 def c_ios06(c: Ctx):
     hits = c.repo.grep(r"\.configFetchFailed", {".swift"})
     if not hits:
         c.absent("IOS-06", ".configFetchFailed handling", r"Axeptio\.shared\.initialize")
-    elif any(_retries(c, h, r"Axeptio\.shared\.initialize\(", SWIFT_FUNC, False) for h in hits):
+    elif any(_retries(c, h, r"Axeptio\.shared\.initialize\(", SWIFT_FUNC) for h in hits):
         c.emit("IOS-06", "pass")
     else:
         c.emit("IOS-06", "finding", hits[:1], evidence=".configFetchFailed without initialize() retry")

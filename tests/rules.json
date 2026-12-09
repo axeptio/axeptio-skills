@@ -7,6 +7,7 @@
  "native-android#use-staging-in-debug-builds-only": ["AUTH-04"],
  "native-android#stop-a-release-build-without-production-values": {"none": "optional release-build guard; AUTH-04 covers staging in release"},
  "native-android#show-consent": ["AND-03", "AND-05", "FLOW-06"],
+ "native-android#retry-after-configfetchfailed": ["AND-05"],
  "native-android#read-and-share-consent": ["AND-06", "AND-08", "AND-09", "WV-01"],
  "native-android#events": ["AND-12", "EVT-07"],
  "native-android#server-side-events": ["EVT-07"],

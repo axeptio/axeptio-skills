@@ -18,10 +18,8 @@ class MainActivity : ComponentActivity() {
                     when {
                         status is ConsentStatus.Ready && status.shouldDisplayConsents ->
                             AxeptioSDK.showConsentFlow(this@MainActivity)
-                        status is ConsentStatus.ConfigFetchFailed -> {
-                            AxeptioSDK.shutdown()
-                            startAxeptio(application)
-                        }
+                        status is ConsentStatus.Ready -> resetRetries()
+                        status is ConsentStatus.ConfigFetchFailed -> retryConfigFetch(application)
                         else -> Unit
                     }
                 }
