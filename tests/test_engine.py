@@ -755,6 +755,81 @@ class SnippetTest(unittest.TestCase):
                "        " + self.KT_INIT + "\n    }\n}\n")
         self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
 
+    def test_abstract_fun_before_property_initializer_is_a_finding(self):
+        app = ("import io.axeptio.sdk.AxeptioSDK\nabstract class App : Application() {\n    override fun onCreate() {\n"
+               "        super.onCreate()\n        setup()\n    }\n    abstract fun setup()\n"
+               "    val ready = AxeptioSDK.initialize(this) { }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_this_call_does_not_reach_other_class_member(self):
+        app = (self.README_APP + "        this.setup()\n    }\n}\nclass MainActivity : AppCompatActivity() {\n"
+               "    fun setup() {\n        AxeptioSDK.initialize(application) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_anonymous_object_member_is_not_in_scope(self):
+        app = (self.README_APP + "        val l = object : Listener {\n            fun setup() {\n                " + self.KT_INIT
+               + "\n            }\n        }\n        setup()\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_local_class_declaration_is_not_a_call(self):
+        app = (self.README_APP + "        class Setup()\n    }\n    private fun Setup() {\n        " + self.KT_INIT
+               + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_java_anonymous_class_declaration_is_not_a_call(self):
+        app = (self.JAVA_APP_CALLS + "        Object o = new Setup() { };\n    }\n    void Setup() {\n"
+               "        AxeptioSDK.initialize(this, options);\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_nested_class_named_like_application_is_not_seeded(self):
+        app = (self.README_APP + "    }\n}\nclass Holder {\n    class App {\n        fun onCreate() {\n            " + self.KT_INIT
+               + "\n        }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_java_constructor_is_never_reached(self):
+        app = self.JAVA_APP_CALLS + "        new App();\n    }\n    public App() {\n        setup();\n    }\n" + self.JAVA_VOID_SETUP
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_nested_lambda_template_call_passes(self):
+        app = self.README_APP + '        Log.d("t", "${run { if (x) { setup() } }}")\n    }\n' + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_primary_constructor_property_keeps_class_open(self):
+        app = (self.README_APP + "        ConsentManager(this).init()\n    }\n}\nclass ConsentManager(val app: Application) {\n"
+               "    fun init() {\n        AxeptioSDK.initialize(app) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_char_literal_brace_in_template_passes(self):
+        app = self.README_APP + """        Log.d("t", "${if (c == '}') setup() else 0}")\n    }\n""" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_escaped_quote_before_template_passes(self):
+        app = self.README_APP + '        Log.d("t", "say \\"hi\\" ${setup()}")\n    }\n' + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_java_constructor_call_is_not_a_method_call(self):
+        app = (self.JAVA_APP_CALLS + "        new Setup(this);\n    }\n    void Setup() {\n"
+               "        AxeptioSDK.initialize(this, options);\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_expression_body_string_does_not_take_the_next_block(self):
+        app = (self.README_APP + "        tag()\n    }\n    private fun tag() = \"App\"\n    init { setup() }\n" + self.KT_SETUP)
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_bodiless_member_of_nested_class_does_not_take_the_next_block(self):
+        app = (self.README_APP + "        Inner.setup()\n    }\n    abstract class Inner {\n        abstract fun setup()\n    }\n"
+               "    init { AxeptioSDK.initialize(this) { } }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_anonymous_object_property_member_is_not_a_class_member(self):
+        app = (self.README_APP + "        App.setup()\n    }\n    private val listener = object : Listener {\n        fun setup() {\n"
+               "            " + self.KT_INIT + "\n        }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_escaped_quote_does_not_end_the_string(self):
+        app = self.README_APP + '        Log.d("t", "a \\" fun x() { ")\n        ' + self.KT_INIT + "\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

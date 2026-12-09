@@ -416,17 +416,18 @@ def c_token(cid, plat):
 
 
 TYPE_ARGS = r"<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>"
-TEMPLATE = r'\$\{(?:[^{}"\n]|"[^"\n]*"|\{[^{}\n]*\})*\}'
+CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\\n])*'")
 INSTANCE_KINDS = {"class", "interface", "enum"}
 KOTLIN_NOISE = re.compile(r"""
     \"\"\"[\s\S]*?\"\"\"
-  | "(?:\\.|""" + TEMPLATE + r"""|[^"\\\n])*"
+  | "(?:\\.|[^"\\\n])*"
   | '(?:\\.|[^'\\\n])*'
   | //[^\n]*
   | /\*
 """, re.VERBOSE)
 KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:(?P<recv>[\w<>?,. ]+)\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
-                         r"|\b(?P<okind>class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
+                         r"|\b(?P<okind>class|interface|object)\s+(?P<owner>\w+)|\b(?:(?P<comp>companion)\s+)?(?P<anon>object)\b"
+                         r"|\b(?P<prop>val|var)\b|[{}()=;\n]")
 JAVA_DECL = re.compile(r"\b(?P<okind>class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
                        r"|\b[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
 CALL = re.compile(rf"""
@@ -452,14 +453,44 @@ class Decl:
     recv: str | None = None
 
 
-def _keep_template(t):
-    return "  " + _blank_kotlin(t.group(1)[2:-1]) + " " if t.group(1) else " " * len(t.group(0))
+def _template_end(text, k):
+    depth = 1
+    while k < len(text):
+        lit = CHAR_LITERAL.match(text, k) if text[k] == "'" else None
+        if text[k] == '"':
+            k = _string_end(text, k)
+        elif lit:
+            k = lit.end()
+        else:
+            depth += {"{": 1, "}": -1}.get(text[k], 0)
+            k += 1
+            if not depth:
+                return k
+    return None
+
+
+def _string_end(text, i):
+    j = i + 1
+    while j < len(text) and text[j] not in '"\n':
+        k = _template_end(text, j + 2) if text.startswith("${", j) else None
+        j = k or j + (2 if text[j] == "\\" else 1)
+    return j + 1 if text[j:j + 1] == '"' else j
+
+
+def _blank_string(s):
+    out, j = [], 0
+    while j < len(s):
+        k = _template_end(s, j + 2) if s.startswith("${", j) else None
+        step = k - j if k else 2 if s[j] == "\\" and s[j + 1:j + 2] not in ("", "\n") else 1
+        out.append("  " + _blank_kotlin(s[j + 2:k - 1]) + " " if k else re.sub(r"[^\n]", " ", s[j:j + step]))
+        j += step
+    return "".join(out)
 
 
 def _blank_kotlin(text, nested=True):
     out, pos = [], 0
     while m := KOTLIN_NOISE.search(text, pos):
-        end = m.end()
+        end = _string_end(text, m.start()) if nested and m.group(0)[0] == '"' and m.group(0)[:3] != '"""' else m.end()
         level = 1 if m.group(0) == "/*" else 0
         while level and end < len(text):
             step = text[end:end + 2]
@@ -467,8 +498,7 @@ def _blank_kotlin(text, nested=True):
             level += 1 if opens else -1 if step == "*/" else 0
             end += 2 if opens or step == "*/" else 1
         keep = m.start() + (m.group(0)[0] in "\"'")
-        body = re.sub(rf"\\.|({TEMPLATE})|[^\n]", _keep_template, text[keep:end]) if nested and m.group(0)[0] == '"' \
-            else re.sub(r"[^\n]", " ", text[keep:end])
+        body = _blank_string(text[keep:end]) if nested and m.group(0)[0] == '"' else re.sub(r"[^\n]", " ", text[keep:end])
         out += [text[pos:keep], body]
         pos = end
     return "".join(out) + text[pos:]
@@ -479,14 +509,19 @@ def _scan(text, java):
     for m in (JAVA_DECL if java else KOTLIN_DECL).finditer(text):
         tok = m.group(0)
         top = stack[-1] if stack else None
-        if m.group("fun") or m.group("owner") or m.group("anon"):
+        if m.groupdict().get("prop"):
+            while stack and not stack[-1].opened and paren == stack[-1].paren:
+                stack.pop().body_end = m.start()
+        elif m.group("fun") or m.group("owner") or m.group("anon"):
             while stack and not stack[-1].opened:
                 stack.pop()
             top = stack[-1] if stack else None
             if java and m.group("fun") and not (top and top.kind == "owner" and depth == top.depth + 1):
                 continue
-            stack.append(Decl("fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren,
-                              m.start("fun"), top, len(text), okind=m.group("okind"), recv=m.groupdict().get("recv")))
+            key = "fun" if m.group("fun") else "owner" if m.group("owner") else "anon"
+            okind = m.group("okind") or ("companion" if m.groupdict().get("comp") else None)
+            stack.append(Decl("fun" if key == "fun" else "owner", m.group("fun") or m.group("owner"), depth, paren, m.start(key), top, len(text),
+                              okind=okind, recv=m.groupdict().get("recv")))
             seen.append(stack[-1])
         elif tok == "{":
             depth += 1
@@ -514,7 +549,7 @@ def _enclosing_fun(text, java):
 
 
 def _named_owner(e):
-    while e.parent and not e.parent.name:
+    while e.parent and e.parent.okind == "companion":
         e = e.parent
     return e.parent.name if e.parent else None
 
@@ -528,6 +563,7 @@ def _instance_of(text, q, prefix, owner):
 
 
 def _visible(f, caller, q, text, prefix):
+    q = "" if q == "this." else q
     if not f.parent:
         return f.recv is not None or q != "?" and all(s[:1].islower() for s in q.split(".")[:-1])
     if q:
@@ -536,13 +572,14 @@ def _visible(f, caller, q, text, prefix):
     scope = []
     while caller:
         scope, caller = scope + [caller], caller.parent
-    return any(f.parent is a or not f.parent.name and f.parent.parent is a for a in scope)
+    return any(f.parent is a or f.parent.okind == "companion" and f.parent.parent is a for a in scope)
 
 
-def _reached(text, app, java):
+def _reached(text, app_at, java):
     seen = _scan(text, java)[1]
     funs = [e for e in seen if e.kind == "fun"]
-    decls, bodies, calls = {e.at for e in funs}, [e for e in seen if e.body_start is not None], {}
+    decls = {e.at for e in seen}
+    bodies, calls = [e for e in seen if e.body_start is not None], {}
     for m in CALL.finditer(text):
         at = m.start("name") if m.group("name") else m.start("ref")
         q = m.group("q") or ("?" if m.group("dot") else "")
@@ -550,7 +587,7 @@ def _reached(text, app, java):
             inner = max((e for e in bodies if e.body_start < at < e.body_end), key=lambda e: e.body_start, default=None)
             calls.setdefault(inner, []).append((m.group("name") or m.group("ref"), q,
                                                 text[max(0, m.start() - 200):m.start()]))
-    reached = [e for e in funs if e.name == "onCreate" and e.parent and e.parent.name == app]
+    reached = [e for e in funs if e.name == "onCreate" and e.parent and e.parent.at == app_at]
     done, made = set(reached), []
     for e in reached:
         for name, q, prefix in calls.get(e, []):
@@ -590,15 +627,17 @@ def c_and02(c: Ctx):
     target = _enclosing_fun(texts[rel][:at], rel.endswith(".java"))
     apps = c.repo.grep(r"class\s+(\w+)\s*(?::\s*Application\(\)|extends\s+Application\b)", {".kt", ".java"})
     ok = False
-    for arel, _, aline in apps:
-        name = re.search(r"class\s+(\w+)", aline).group(1)
-        if not target or not c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"}):
+    for app_rel, app_n, app_line in apps:
+        decl = re.search(r"class\s+(\w+)", app_line)
+        if not target or not c.repo.has(rf"android:name=\"[\w.]*\.?{decl.group(1)}\"", {".xml"}):
             continue
-        reached, made = _reached(texts[arel], name, arel.endswith(".java"))
-        if arel == rel:
+        app_lines = texts[app_rel].split("\n")
+        app_at = sum(len(line) + 1 for line in app_lines[:app_n - 1]) + decl.start(1)
+        reached, made = _reached(texts[app_rel], app_at, app_rel.endswith(".java"))
+        if app_rel == rel:
             ok = ok or _reaches_in_app_file(reached, target)
         else:
-            ok = ok or _reaches_in_other_file(made, target, texts[arel])
+            ok = ok or _reaches_in_other_file(made, target, texts[app_rel])
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
