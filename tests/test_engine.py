@@ -404,6 +404,59 @@ class SnippetTest(unittest.TestCase):
                "        AxeptioSDK.initialize(this, options);\n    }\n}\n")
         self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
 
+    KT_SETUP = "    private fun setup() {\n        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n"
+    JAVA_VOID_SETUP = "    private void setup() {\n        AxeptioSDK.initialize(this, options);\n    }\n}\n"
+
+    def test_java_call_only_from_constructor_is_a_finding(self):
+        app = self.JAVA_APP + "    }\n    public App() {\n        super();\n        setup();\n    }\n" + self.JAVA_VOID_SETUP
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_call_only_from_init_block_is_a_finding(self):
+        app = self.README_APP + "    }\n    init { setup() }\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_call_only_from_lifecycle_listener_is_a_finding(self):
+        app = (self.README_APP + "        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {\n"
+               "            override fun onActivityCreated(a: Activity, b: Bundle?) { setup() }\n        })\n    }\n" + self.KT_SETUP)
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_java_call_only_from_anonymous_class_is_a_finding(self):
+        app = (self.JAVA_APP + "        registerActivityLifecycleCallbacks(new Callbacks() {\n"
+               "            @Override public void onActivityCreated(Activity a, Bundle b) { setup(); }\n        });\n    }\n"
+               + self.JAVA_VOID_SETUP)
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_same_named_fun_called_from_another_class_is_a_finding(self):
+        app = (self.README_APP + "    }\n" + self.KT_SETUP + "class MainActivity : AppCompatActivity() {\n"
+               "    override fun onCreate(b: Bundle?) { setup() }\n    private fun setup() { }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_recursive_self_call_only_is_a_finding(self):
+        app = (self.README_APP + "    }\n    private fun setup(n: Int) {\n        if (n > 0) setup(n - 1)\n"
+               "        AxeptioSDK.initialize(this) { token = BuildConfig.T }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_call_from_on_create_passes(self):
+        app = self.README_APP + "        setup()\n    }\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_transitive_call_from_on_create_passes(self):
+        app = self.README_APP + "        a()\n    }\n    private fun a() { setup() }\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_function_reference_from_on_create_passes(self):
+        app = self.README_APP + "        Handler(mainLooper).post(::setup)\n    }\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_java_call_in_if_block_after_constructor_call_passes(self):
+        app = self.JAVA_APP + "        Foo f = new Foo(this);\n        if (ready) { setup(); }\n    }\n" + self.JAVA_VOID_SETUP
+        self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
+
+    def test_java_statement_block_is_not_a_method(self):
+        app = (self.JAVA_APP + "        setup();\n    }\n    private void setup() {\n        if (debug) log(); else synchronized (lock) {\n"
+               "            AxeptioSDK.initialize(this, options);\n        }\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 

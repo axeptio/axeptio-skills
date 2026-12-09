@@ -417,8 +417,9 @@ def c_token(cid, plat):
 KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*')
 KOTLIN_DECL = re.compile(r"\bfun\s+(?:<[^>]*>\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+)(?=\s*\()"
                          r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
-JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|(?P<anon>(?!))"
+JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
                        r"|\b(?:(?:public|protected|private)\s+)?[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
+CALL = re.compile(r"(?<!super\.)\b(\w+)\s*(?:<[^>]*>)?\(|::(\w+)")
 
 
 def _blank_kotlin(text, nested=True):
@@ -446,23 +447,23 @@ def _scan(text, java):
             if java and m.group("fun") and not (stack and stack[-1][0] == "owner" and depth == stack[-1][2] + 1):
                 continue
             stack.append(["fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren,
-                          False, False, m.start("fun")])
+                          False, False, m.start("fun"), None, len(text), stack[-1] if stack else None])
             seen.append(stack[-1])
         elif tok == "{":
             depth += 1
             if stack and not stack[-1][4] and depth == stack[-1][2] + 1 and paren == stack[-1][3]:
-                stack[-1][4] = True
+                stack[-1][4], stack[-1][7] = True, m.start()
         elif tok == "}":
             depth -= 1
             while stack and (depth <= stack[-1][2] if stack[-1][4] else depth < stack[-1][2]):
-                stack.pop()
+                stack.pop()[8] = m.start()
         elif tok in "()":
             paren += 1 if tok == "(" else -1
         elif tok == "=":
             if stack and stack[-1][0] == "fun" and not stack[-1][4] and paren == stack[-1][3]:
-                stack[-1][5] = True
-        elif stack and stack[-1][5] and not stack[-1][4]:
-            stack.pop()
+                stack[-1][5], stack[-1][7] = True, m.start()
+        elif stack and not stack[-1][4] and (stack[-1][5] or tok == ";" and paren == stack[-1][3]):
+            stack.pop()[8] = m.start()
     return stack, seen
 
 
@@ -476,10 +477,26 @@ def _enclosing_fun(lines, n, java=False):
     return stack[funs[-1]][1], owners[-1] if owners else None
 
 
-def _calls(lines, fun, java):
+def _called_from_on_create(lines, app, java):
     text = _blank_kotlin("\n".join(lines), not java)
-    decls = {e[6] for e in _scan(text, java)[1] if e[0] == "fun"}
-    return any(m.start(1) not in decls for m in re.finditer(rf"(?<!super\.)\b({fun})\s*(?:<[^>]*>)?\(", text))
+    seen = _scan(text, java)[1]
+    funs = [e for e in seen if e[0] == "fun"]
+    decls, bodies, calls = {e[6] for e in funs}, [e for e in seen if e[7] is not None], {}
+    for m in CALL.finditer(text):
+        at = m.start(1) if m.group(1) else m.start(2)
+        if at not in decls:
+            inner = max((e for e in bodies if e[7] < at < e[8]), key=lambda e: e[7], default=None)
+            calls.setdefault(id(inner), set()).add(m.group(1) or m.group(2))
+    todo = [e for e in funs if e[1] == "onCreate" and e[9] and e[9][0] == "owner" and e[9][1] == app]
+    done, called = set(), set()
+    while todo:
+        e = todo.pop()
+        if id(e) not in done:
+            done.add(id(e))
+            new = calls.get(id(e), set()) - called
+            called |= new
+            todo += [f for f in funs if f[1] in new]
+    return called
 
 
 def c_and02(c: Ctx):
@@ -505,7 +522,7 @@ def c_and02(c: Ctx):
         if arel == rel and fun == "onCreate" and owner == name:
             ok = True
         else:
-            ok = _calls(c.repo.files[arel], fun, arel.endswith(".java"))
+            ok = fun in _called_from_on_create(c.repo.files[arel], name, arel.endswith(".java"))
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
