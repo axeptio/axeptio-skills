@@ -18,12 +18,13 @@ import pathlib
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 
 HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 2, "AND-05": 2}
+REVISION: dict[str, int] = {"AUTH-04": 2, "AND-02": 2, "AND-05": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -414,8 +415,260 @@ def c_token(cid, plat):
     return run
 
 
+TYPE_ARGS = r"<(?:[^<>]|<(?:[^<>]|<[^<>]*>)*>)*>"
+CHAR_LITERAL = re.compile(r"'(?:\\.|[^'\\\n])*'")
+INSTANCE_KINDS = {"class", "interface", "enum"}
+KOTLIN_NOISE = re.compile(r"""
+    \"\"\"[\s\S]*?\"\"\"
+  | "(?:\\.|[^"\\\n])*"
+  | '(?:\\.|[^'\\\n])*'
+  | //[^\n]*
+  | /\*
+""", re.VERBOSE)
+KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:(?P<recv>[\w<>?,. ]+)\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
+                         r"|\b(?P<okind>class|interface|object)\s+(?P<owner>\w+)|\b(?:(?P<comp>companion)\s+)?(?P<anon>object)\b"
+                         r"|\b(?P<prop>(?:val|var)\b|init\b(?=\s*\{)|constructor\b(?=\s*\())|[{}()=;\n]")
+RECEIVER_LAMBDA = re.compile(r"\b(?:apply|run|with\s*\([^()]*\))\s*$")
+CALL_TYPE_ARGS = re.compile(r"<(?:[\w\s,.?*]|<(?:[\w\s,.?*]|<[\w\s,.?*]*>)*>)*>")
+JAVA_DECL = re.compile(r"\b(?P<okind>class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
+                       r"|\b[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
+CALL = re.compile(rf"""
+    (?: (?P<q>(?:\w+(?:\?|!!)?\.)+) | (?P<dot>\.) )?
+    (?P<name>\b\w+|`[^`\n]+`) \s* (?:{TYPE_ARGS})? (?P<open>[({{])
+  | ::(?P<ref>\w+|`[^`\n]+`)
+""", re.VERBOSE)
+
+
+@dataclass(eq=False)
+class Decl:
+    kind: str
+    name: str | None
+    depth: int
+    paren: int
+    at: int
+    parent: Decl | None
+    body_end: int
+    opened: bool = False
+    expr: bool = False
+    body_start: int | None = None
+    okind: str | None = None
+    recv: str | None = None
+    params: list[str] | None = None
+
+
+def _args(text, i, angles=False):
+    depth, start, parts, j = 0, i + 1, [], i - 1
+    while j + 1 < len(text):
+        j += 1
+        ch = text[j]
+        generic = ch == "<" and not angles and re.match(r"\w", text[j - 1]) and CALL_TYPE_ARGS.match(text, j)
+        if generic:
+            j = generic.end() - 1
+        elif ch in "([{" or angles and ch == "<":
+            depth += 1
+        elif ch in ")]}" or angles and ch == ">" and text[j - 1] != "-":
+            depth -= 1
+            if not depth:
+                return [part for part in parts + [text[start:j]] if part.strip()], j + 1
+        elif ch == "," and depth == 1:
+            parts, start = parts + [text[start:j]], j + 1
+    return [part for part in parts if part.strip()], len(text)
+
+
+def _fits(f, nargs):
+    if nargs is None or f.params is None:
+        return True
+    spread = any("vararg" in p or "..." in p for p in f.params)
+    required = sum("=" not in p and "vararg" not in p and "..." not in p for p in f.params)
+    return required <= nargs and (spread or nargs <= len(f.params))
+
+
+def _template_end(text, k):
+    depth = 1
+    while k < len(text):
+        lit = CHAR_LITERAL.match(text, k) if text[k] == "'" else None
+        if text[k] == '"':
+            k = _string_end(text, k)
+        elif lit:
+            k = lit.end()
+        else:
+            depth += {"{": 1, "}": -1}.get(text[k], 0)
+            k += 1
+            if not depth:
+                return k
+    return None
+
+
+def _string_end(text, i):
+    j = i + 1
+    while j < len(text) and text[j] not in '"\n':
+        k = _template_end(text, j + 2) if text.startswith("${", j) else None
+        j = k or j + (2 if text[j] == "\\" else 1)
+    return j + 1 if text[j:j + 1] == '"' else j
+
+
+def _blank_string(s):
+    out, j = [], 0
+    while j < len(s):
+        k = _template_end(s, j + 2) if s.startswith("${", j) else None
+        step = k - j if k else 2 if s[j] == "\\" and s[j + 1:j + 2] not in ("", "\n") else 1
+        out.append("  " + _blank_kotlin(s[j + 2:k - 1]) + " " if k else re.sub(r"[^\n]", " ", s[j:j + step]))
+        j += step
+    return "".join(out)
+
+
+def _blank_kotlin(text, nested=True):
+    out, pos = [], 0
+    while m := KOTLIN_NOISE.search(text, pos):
+        end = _string_end(text, m.start()) if nested and m.group(0)[0] == '"' and m.group(0)[:3] != '"""' else m.end()
+        level = 1 if m.group(0) == "/*" else 0
+        while level and end < len(text):
+            step = text[end:end + 2]
+            opens = nested and step == "/*"
+            level += 1 if opens else -1 if step == "*/" else 0
+            end += 2 if opens or step == "*/" else 1
+        keep = m.start() + (m.group(0)[0] in "\"'")
+        body = _blank_string(text[keep:end]) if nested and m.group(0)[0] == '"' else re.sub(r"[^\n]", " ", text[keep:end])
+        out += [text[pos:keep], body]
+        pos = end
+    return "".join(out) + text[pos:]
+
+
+def _scan(text, java):
+    stack, seen, depth, paren = [], [], 0, 0
+    for m in (JAVA_DECL if java else KOTLIN_DECL).finditer(text):
+        tok = m.group(0)
+        top = stack[-1] if stack else None
+        if m.groupdict().get("prop"):
+            while stack and not stack[-1].opened and stack[-1].kind == "fun" and paren == stack[-1].paren:
+                stack.pop().body_end = m.start()
+        elif m.group("fun") or m.group("owner") or m.group("anon"):
+            while stack and not stack[-1].opened:
+                stack.pop()
+            top = stack[-1] if stack else None
+            if java and m.group("fun") and not (top and top.kind == "owner" and depth == top.depth + 1):
+                continue
+            key = "fun" if m.group("fun") else "owner" if m.group("owner") else "anon"
+            okind = m.group("okind") or ("companion" if m.groupdict().get("comp") else None)
+            params = _args(text, text.index("(", m.end(key)), angles=True)[0] if key == "fun" else None
+            stack.append(Decl("fun" if key == "fun" else "owner", m.group("fun") or m.group("owner"), depth, paren,
+                              m.start(key), top, len(text), okind=okind, recv=m.groupdict().get("recv"), params=params))
+            seen.append(stack[-1])
+        elif tok == "{":
+            depth += 1
+            if top and not top.opened and paren == top.paren:
+                top.opened, top.body_start = True, m.start()
+        elif tok == "}":
+            depth -= 1
+            while stack and (depth <= stack[-1].depth if stack[-1].opened else depth < stack[-1].depth):
+                stack.pop().body_end = m.start()
+        elif tok in "()":
+            paren += 1 if tok == "(" else -1
+        elif tok == "=":
+            if top and not top.opened and paren == top.paren:
+                top.expr, top.body_start = True, m.start()
+        elif top and not top.opened and (top.expr and text[top.body_start + 1:m.start()].strip()
+                                         or tok == ";" and paren == top.paren):
+            stack.pop().body_end = m.start()
+    return stack, seen
+
+
+def _enclosing_fun(text, java):
+    stack, _ = _scan(text, java)
+    funs = [e for e in stack if e.kind == "fun"]
+    return funs[-1] if funs else None
+
+
+def _named_owner(e):
+    while e.parent and e.parent.okind == "companion":
+        e = e.parent
+    return e.parent.name if e.parent else None
+
+
+def _in_receiver_lambda(text, start, at):
+    depth = 0
+    for k in range(at - 1, start, -1):
+        if text[k] in "{}" and (depth or text[k] == "}"):
+            depth += 1 if text[k] == "}" else -1
+        elif text[k] == "{":
+            return bool(RECEIVER_LAMBDA.search(text, max(start, k - 120), k))
+    return False
+
+
+def _instance_of(text, q, prefix, owner):
+    if q == "?":
+        return bool(re.search(rf"(?:\b{owner}|\bget\s*<\s*{owner}\s*>)\s*\([^()]*\)\s*$", prefix))
+    parts = q.split(".")[:-1]
+    parts = parts[1:] if parts[0] == "this" else parts
+    if len(parts) != 1:
+        return False
+    recv = parts[0]
+    typed = re.search(rf"\b{recv}\s*(?::|=|by\s+lazy\s*\{{)\s*(?:get\s*<\s*)?([A-Z]\w*)", text)
+    return recv[:1].islower() and recv != "super" and (not typed or typed.group(1) == owner)
+
+
+def _visible(f, caller, q, text, prefix):
+    if not f.parent:
+        receiver = q == "?" or q.split(".")[0] in ("this", "super")
+        return f.recv is not None or not receiver and all(s[:1].islower() for s in q.split(".")[:-1])
+    q = "" if q == "this." else q
+    if q:
+        return (_named_owner(f) in q.split(".")
+                or f.parent.okind in INSTANCE_KINDS and _instance_of(text, q, prefix, f.parent.name))
+    scope = []
+    while caller:
+        scope, caller = scope + [caller], caller.parent
+    return any(f.parent is a or f.parent.okind == "companion" and f.parent.parent is a for a in scope)
+
+
+def _reached(text, app_at, java):
+    seen = _scan(text, java)[1]
+    funs = [e for e in seen if e.kind == "fun"]
+    decls = {e.at for e in seen}
+    bodies, calls = [e for e in seen if e.body_start is not None], {}
+    for m in CALL.finditer(text):
+        at = m.start("name") if m.group("name") else m.start("ref")
+        q = (m.group("q") or ("?" if m.group("dot") else "")).replace("?.", ".").replace("!!.", ".")
+        nargs = None
+        if m.group("open") == "(":
+            args, end = _args(text, m.start("open"))
+            nargs = len(args) + bool(re.match(r"\s*\{", text[end:]))
+        elif m.group("open"):
+            nargs = 1
+        if at not in decls:
+            inner = max((e for e in bodies if e.body_start < at < e.body_end), key=lambda e: e.body_start, default=None)
+            in_receiver = not q and inner is not None and _in_receiver_lambda(text, inner.body_start, m.start())
+            calls.setdefault(inner, []).append((m.group("name") or m.group("ref"), q,
+                                                text[max(0, m.start() - 200):m.start()], nargs, in_receiver))
+    reached = [e for e in funs if e.name == "onCreate" and e.params == [] and e.parent and e.parent.at == app_at]
+    done, made = set(reached), []
+    for e in reached:
+        for name, q, prefix, nargs, in_receiver in calls.get(e, []):
+            made.append((name, q, prefix, nargs, in_receiver))
+            for f in funs:
+                if f.name == name and f not in done and _fits(f, nargs) and _visible(f, e, q, text, prefix):
+                    done.add(f)
+                    reached.append(f)
+    return reached, made
+
+
+def _reaches_in_app_file(reached, target):
+    return any(r.at == target.at for r in reached)
+
+
+def _reaches_in_other_file(made, target, text):
+    return any(name == target.name and _fits(target, nargs)
+               and (_visible(target, None, q, text, prefix) if q else not target.parent or in_receiver)
+               for name, q, prefix, nargs, in_receiver in made)
+
+
 def c_and02(c: Ctx):
-    inits = c.repo.grep(r"AxeptioSDK\.initialize\(", {".kt", ".java"})
+    texts = {}
+    for rel in c.repo.files:
+        if rel.endswith((".kt", ".java")):
+            texts[rel] = _blank_kotlin("\n".join(c.repo.files[rel]), not rel.endswith(".java"))
+    inits = [(rel, n, line) for rel, n, line in c.repo.grep(r"AxeptioSDK\.initialize\(", {".kt", ".java"})
+             if "AxeptioSDK.initialize(" in texts[rel].split("\n")[n - 1]]
     if not inits:
         c.absent("AND-02", "AxeptioSDK.initialize", r"AxeptioSDK")
         return
@@ -423,21 +676,22 @@ def c_and02(c: Ctx):
         c.emit("AND-02", "finding", inits)
         return
     rel, n, _ = inits[0]
-    apps = c.repo.grep(r"class\s+(\w+)\s*:\s*Application\(\)", {".kt", ".java"})
+    lines = texts[rel].split("\n")
+    at = sum(len(line) + 1 for line in lines[:n - 1]) + lines[n - 1].index("AxeptioSDK.initialize(")
+    target = _enclosing_fun(texts[rel][:at], rel.endswith(".java"))
+    apps = c.repo.grep(r"class\s+(\w+)\s*(?::\s*Application\(\)|extends\s+Application\b)", {".kt", ".java"})
     ok = False
-    for arel, _, aline in apps:
-        name = re.search(r"class\s+(\w+)", aline).group(1)
-        registered = c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"})
-        if not registered:
+    for app_rel, app_n, app_line in apps:
+        decl = re.search(r"class\s+(\w+)", app_line)
+        if not target or not c.repo.has(rf"android:name=\"[\w.]*\.?{decl.group(1)}\"", {".xml"}):
             continue
-        enclosing = [re.search(r"fun\s+(\w+)", l).group(1)
-                     for l in c.repo.files[rel][:n] if re.search(r"\bfun\s+\w+", l)]
-        if not enclosing:
-            continue
-        if arel == rel and enclosing[-1] == "onCreate":
-            ok = True
+        app_lines = texts[app_rel].split("\n")
+        app_at = sum(len(line) + 1 for line in app_lines[:app_n - 1]) + decl.start(1)
+        reached, made = _reached(texts[app_rel], app_at, app_rel.endswith(".java"))
+        if app_rel == rel:
+            ok = ok or _reaches_in_app_file(reached, target)
         else:
-            ok = c.repo.has(rf"(?<!fun )\b{enclosing[-1]}\(", files={arel})
+            ok = ok or _reaches_in_other_file(made, target, texts[app_rel])
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 
