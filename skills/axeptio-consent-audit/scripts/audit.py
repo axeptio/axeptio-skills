@@ -419,7 +419,7 @@ KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|\$\{[^}\n]*\}|[^"\\\n])*"|\'(
 KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
                          r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
 JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
-                       r"|\b(?:(?:public|protected|private)\s+)?[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
+                       r"|\b[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
 CALL = re.compile(rf"(?:(?P<q>(?:\w+\.)+)|(?P<dot>\.))?(?P<name>\b\w+|`[^`\n]+`)\s*(?:{TYPE_ARGS})?\(|::(?P<ref>\w+|`[^`\n]+`)")
 
 
@@ -455,7 +455,7 @@ def _scan(text, java):
             seen.append(stack[-1])
         elif tok == "{":
             depth += 1
-            if stack and not stack[-1][4] and depth == stack[-1][2] + 1 and paren == stack[-1][3]:
+            if stack and not stack[-1][4] and paren == stack[-1][3]:
                 stack[-1][4], stack[-1][7] = True, m.start()
         elif tok == "}":
             depth -= 1
@@ -464,7 +464,7 @@ def _scan(text, java):
         elif tok in "()":
             paren += 1 if tok == "(" else -1
         elif tok == "=":
-            if stack and stack[-1][0] == "fun" and not stack[-1][4] and paren == stack[-1][3]:
+            if stack and not stack[-1][4] and paren == stack[-1][3]:
                 stack[-1][5], stack[-1][7] = True, m.start()
         elif stack and not stack[-1][4] and (stack[-1][5] and text[stack[-1][7] + 1:m.start()].strip()
                                              or tok == ";" and paren == stack[-1][3]):
@@ -539,11 +539,9 @@ def c_and02(c: Ctx):
         if not target or not c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"}):
             continue
         reached, made = _reached(texts[arel], name, arel.endswith(".java"))
-        if arel == rel:
-            ok = ok or any(r[6] == target[6] for r in reached)
-        else:
-            owner = _named_owner(target)
-            ok = ok or any(m == target[1] and (owner is None or owner in q.split(".")) for m, q in made)
+        owner = _named_owner(target)
+        ok = ok or (any(r[6] == target[6] for r in reached) if arel == rel else
+                    any(m == target[1] and (owner is None or owner in q.split(".")) for m, q in made))
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 

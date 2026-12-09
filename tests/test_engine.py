@@ -571,6 +571,68 @@ class SnippetTest(unittest.TestCase):
         app = self.JAVA_APP + '        Log.d("App", "${setup()}");\n    }\n' + self.JAVA_VOID_SETUP
         self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
 
+    KT_INIT = "AxeptioSDK.initialize(this) { token = BuildConfig.T }"
+
+    def test_uncalled_local_fun_in_on_create_is_a_finding(self):
+        app = self.README_APP + "        fun local() {\n            " + self.KT_INIT + "\n        }\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_nested_interface_on_create_is_a_finding(self):
+        app = self.README_APP + "    }\n    interface Hook {\n        fun onCreate() {\n            " + self.KT_INIT + "\n        }\n    }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_bodiless_interface_fun_before_top_level_initialize_is_a_finding(self):
+        app = (self.README_APP + "        setup()\n    }\n    private fun setup() {}\n}\ninterface Callback { fun setup() }\n"
+               "val ready = AxeptioSDK.initialize(app) { }\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_java_generic_anonymous_class_is_a_finding(self):
+        app = (self.JAVA_APP + "        registerCallbacks(new Callback<Foo>() {\n            @Override public void onDone(Foo f) { setup(); }\n"
+               "        });\n    }\n" + self.JAVA_VOID_SETUP)
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_default_lambda_argument_fun_called_from_on_create_passes(self):
+        for default in ("{}", "{ a(); b() }"):
+            with self.subTest(default=default):
+                app = (self.README_APP + "        setup()\n    }\n    private fun setup(onDone: () -> Unit = " + default + ") {\n"
+                       "        " + self.KT_INIT + "\n    }\n}\n")
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_multiline_signature_with_default_argument_passes(self):
+        app = (self.README_APP + "        setup()\n    }\n    private fun setup(\n        x: Int = 1,\n    ) {\n"
+               "        " + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_char_literal_quote_does_not_open_a_string(self):
+        app = self.README_APP + "        if (c == '\"') setup() else log(\"x\")\n    }\n" + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_java_array_return_method_called_passes(self):
+        app = (self.JAVA_APP + "        setup();\n    }\n    private int[] setup() {\n        AxeptioSDK.initialize(this, options);\n"
+               "        return null;\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
+
+    def test_one_line_expression_body_holding_initialize_passes(self):
+        app = self.README_APP + "        setup()\n    }\n    private fun setup() = " + self.KT_INIT + "\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_java_nested_looking_comment_above_on_create_passes(self):
+        app = ("import io.axeptio.sdk.AxeptioSDK;\npublic class App extends Application {\n    /* order /* matters */\n"
+               "    @Override\n    public void onCreate() {\n        super.onCreate();\n        AxeptioSDK.initialize(this, options);\n"
+               "    }\n    /* end */\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "pass")
+
+    def test_bodiless_reached_fun_does_not_enclose_code_after_its_class(self):
+        app = ("import io.axeptio.sdk.AxeptioSDK\nabstract class App : Application() {\n    override fun onCreate() {\n"
+               "        super.onCreate()\n        setup()\n    }\n    abstract fun setup()\n}\n"
+               "val ready = AxeptioSDK.initialize(app) { }\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_recursive_call_from_on_create_passes(self):
+        app = (self.README_APP + "        setup(3)\n    }\n    private fun setup(n: Int) {\n        if (n > 0) setup(n - 1)\n"
+               "        " + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 
