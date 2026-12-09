@@ -18,6 +18,7 @@ import pathlib
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 
 HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
@@ -415,12 +416,36 @@ def c_token(cid, plat):
 
 
 TYPE_ARGS = r"<(?:[^<>]|<[^<>]*>)*>"
-KOTLIN_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|\$\{[^}\n]*\}|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*')
+KOTLIN_NOISE = re.compile(r"""
+    \"\"\"[\s\S]*?\"\"\"
+  | "(?:\\.|\$\{[^}\n]*\}|[^"\\\n])*"
+  | '(?:\\.|[^'\\\n])*'
+  | //[^\n]*
+  | /\*
+""", re.VERBOSE)
 KOTLIN_DECL = re.compile(rf"\bfun\s+(?:{TYPE_ARGS}\s*)?(?:[\w<>?,. ]+\.)?(?P<fun>\w+|`[^`\n]+`)(?=\s*\()"
                          r"|\b(?:class|interface|object)\s+(?P<owner>\w+)|\b(?P<anon>object)\b|[{}()=;\n]")
 JAVA_DECL = re.compile(r"\b(?:class|interface|enum)\s+(?P<owner>\w+)|\bnew\s+(?P<anon>[\w.]+)(?:<[^>]*>)?(?=\s*\()"
                        r"|\b[\w<>\[\]]+\s+(?P<fun>\w+)(?=\s*\()|[{}()=;\n]")
-CALL = re.compile(rf"(?:(?P<q>(?:\w+\.)+)|(?P<dot>\.))?(?P<name>\b\w+|`[^`\n]+`)\s*(?:{TYPE_ARGS})?\(|::(?P<ref>\w+|`[^`\n]+`)")
+CALL = re.compile(rf"""
+    (?: (?P<q>(?:\w+\.)+) | (?P<dot>\.) )?
+    (?P<name>\b\w+|`[^`\n]+`) \s* (?:{TYPE_ARGS})? \(
+  | ::(?P<ref>\w+|`[^`\n]+`)
+""", re.VERBOSE)
+
+
+@dataclass(eq=False)
+class Decl:
+    kind: str
+    name: str | None
+    depth: int
+    paren: int
+    at: int
+    parent: Decl | None
+    body_end: int
+    opened: bool = False
+    expr: bool = False
+    body_start: int | None = None
 
 
 def _blank_kotlin(text, nested=True):
@@ -445,74 +470,85 @@ def _scan(text, java):
     stack, seen, depth, paren = [], [], 0, 0
     for m in (JAVA_DECL if java else KOTLIN_DECL).finditer(text):
         tok = m.group(0)
+        top = stack[-1] if stack else None
         if m.group("fun") or m.group("owner") or m.group("anon"):
-            while stack and not stack[-1][4]:
+            while stack and not stack[-1].opened:
                 stack.pop()
-            if java and m.group("fun") and not (stack and stack[-1][0] == "owner" and depth == stack[-1][2] + 1):
+            top = stack[-1] if stack else None
+            if java and m.group("fun") and not (top and top.kind == "owner" and depth == top.depth + 1):
                 continue
-            stack.append(["fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren,
-                          False, False, m.start("fun"), None, len(text), stack[-1] if stack else None])
+            stack.append(Decl("fun" if m.group("fun") else "owner", m.group("fun") or m.group("owner"), depth, paren,
+                              m.start("fun"), top, len(text)))
             seen.append(stack[-1])
         elif tok == "{":
             depth += 1
-            if stack and not stack[-1][4] and paren == stack[-1][3]:
-                stack[-1][4], stack[-1][7] = True, m.start()
+            if top and not top.opened and paren == top.paren:
+                top.opened, top.body_start = True, m.start()
         elif tok == "}":
             depth -= 1
-            while stack and (depth <= stack[-1][2] if stack[-1][4] else depth < stack[-1][2]):
-                stack.pop()[8] = m.start()
+            while stack and (depth <= stack[-1].depth if stack[-1].opened else depth < stack[-1].depth):
+                stack.pop().body_end = m.start()
         elif tok in "()":
             paren += 1 if tok == "(" else -1
         elif tok == "=":
-            if stack and not stack[-1][4] and paren == stack[-1][3]:
-                stack[-1][5], stack[-1][7] = True, m.start()
-        elif stack and not stack[-1][4] and (stack[-1][5] and text[stack[-1][7] + 1:m.start()].strip()
-                                             or tok == ";" and paren == stack[-1][3]):
-            stack.pop()[8] = m.start()
+            if top and not top.opened and paren == top.paren:
+                top.expr, top.body_start = True, m.start()
+        elif top and not top.opened and (top.expr and text[top.body_start + 1:m.start()].strip()
+                                         or tok == ";" and paren == top.paren):
+            stack.pop().body_end = m.start()
     return stack, seen
 
 
 def _enclosing_fun(text, java):
     stack, _ = _scan(text, java)
-    funs = [e for e in stack if e[0] == "fun"]
+    funs = [e for e in stack if e.kind == "fun"]
     return funs[-1] if funs else None
 
 
 def _named_owner(e):
-    while e[9] and not e[9][1]:
-        e = e[9]
-    return e[9][1] if e[9] else None
+    while e.parent and not e.parent.name:
+        e = e.parent
+    return e.parent.name if e.parent else None
 
 
 def _visible(f, caller, q):
-    if not f[9] or q:
-        return not f[9] or _named_owner(f) in q.split(".")
+    if not f.parent or q:
+        return not f.parent or _named_owner(f) in q.split(".")
     scope = []
     while caller:
-        scope, caller = scope + [caller], caller[9]
-    return any(f[9] is a or not f[9][1] and f[9][9] is a for a in scope)
+        scope, caller = scope + [caller], caller.parent
+    return any(f.parent is a or not f.parent.name and f.parent.parent is a for a in scope)
 
 
 def _reached(text, app, java):
     seen = _scan(text, java)[1]
-    funs = [e for e in seen if e[0] == "fun"]
-    decls, bodies, calls = {e[6] for e in funs}, [e for e in seen if e[7] is not None], {}
+    funs = [e for e in seen if e.kind == "fun"]
+    decls, bodies, calls = {e.at for e in funs}, [e for e in seen if e.body_start is not None], {}
     for m in CALL.finditer(text):
         at = m.start("name") if m.group("name") else m.start("ref")
         q = m.group("q") or ("?" if m.group("dot") else "")
         if at not in decls:
-            inner = max((e for e in bodies if e[7] < at < e[8]), key=lambda e: e[7], default=None)
-            calls.setdefault(id(inner), []).append((m.group("name") or m.group("ref"), "" if q == "this." else q))
-    reached = [e for e in funs if e[1] == "onCreate" and e[9] and e[9][1] == app]
-    ids, made = {id(e) for e in reached}, []
+            inner = max((e for e in bodies if e.body_start < at < e.body_end), key=lambda e: e.body_start, default=None)
+            calls.setdefault(inner, []).append((m.group("name") or m.group("ref"), "" if q == "this." else q))
+    reached = [e for e in funs if e.name == "onCreate" and e.parent and e.parent.name == app]
+    done, made = set(reached), []
     for e in reached:
-        for name, q in calls.get(id(e), []):
+        for name, q in calls.get(e, []):
             made.append((name, q))
             for f in funs:
-                if f[1] == name and id(f) not in ids and _visible(f, e, q):
-                    ids.add(id(f))
+                if f.name == name and f not in done and _visible(f, e, q):
+                    done.add(f)
                     reached.append(f)
     return reached, made
+
+
+def _reaches_in_app_file(reached, target):
+    return any(r.at == target.at for r in reached)
+
+
+def _reaches_in_other_file(made, target):
+    owner = _named_owner(target)
+    return any(name == target.name and (owner is None or owner in q.split(".")) for name, q in made)
 
 
 def c_and02(c: Ctx):
@@ -539,9 +575,10 @@ def c_and02(c: Ctx):
         if not target or not c.repo.has(rf"android:name=\"[\w.]*\.?{name}\"", {".xml"}):
             continue
         reached, made = _reached(texts[arel], name, arel.endswith(".java"))
-        owner = _named_owner(target)
-        ok = ok or (any(r[6] == target[6] for r in reached) if arel == rel else
-                    any(m == target[1] and (owner is None or owner in q.split(".")) for m, q in made))
+        if arel == rel:
+            ok = ok or _reaches_in_app_file(reached, target)
+        else:
+            ok = ok or _reaches_in_other_file(made, target)
     c.emit("AND-02", "pass" if ok else "finding", inits)
 
 

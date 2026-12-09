@@ -633,6 +633,12 @@ class SnippetTest(unittest.TestCase):
                "        " + self.KT_INIT + "\n    }\n}\n")
         self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
 
+    def test_second_application_in_same_file_does_not_override_pass(self):
+        app = (self.README_APP + "        " + self.KT_INIT + "\n    }\n}\n"
+               "class TestApp : Application() {\n    override fun onCreate() { super.onCreate() }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app,
+                                     "app/src/test/AndroidManifest.xml": '<application android:name=".TestApp" />\n'}), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 
