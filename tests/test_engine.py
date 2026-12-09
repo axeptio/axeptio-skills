@@ -830,6 +830,84 @@ class SnippetTest(unittest.TestCase):
         app = self.README_APP + '        Log.d("t", "a \\" fun x() { ")\n        ' + self.KT_INIT + "\n    }\n}\n"
         self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
 
+    KT_ABSTRACT_APP = ("import io.axeptio.sdk.AxeptioSDK\nabstract class App : Application() {\n    override fun onCreate() {\n"
+                       "        super.onCreate()\n        setup()\n    }\n    abstract fun setup()\n")
+
+    def test_bodiless_fun_does_not_take_an_init_block(self):
+        app = self.KT_ABSTRACT_APP + "    init { AxeptioSDK.initialize(this) { } }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_bodiless_fun_does_not_take_a_secondary_constructor(self):
+        app = self.KT_ABSTRACT_APP + "    constructor(x: Int) : this() { AxeptioSDK.initialize(this) { } }\n}\n"
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_bodiless_fun_does_not_take_any_other_block_opener(self):
+        for opener in ("companion object {", "object Holder {", "class Inner {", "private val x = object : Any() {"):
+            with self.subTest(opener=opener):
+                app = self.KT_ABSTRACT_APP + "    " + opener + "\n        init { AxeptioSDK.initialize(app) { } }\n    }\n}\n"
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+
+    def test_chained_receiver_of_other_type_is_a_finding(self):
+        for member, call in (("    @Inject lateinit var ads: AdsManager\n", "this.ads.init(this)"),
+                             ("    @Inject lateinit var ads: AdsManager\n", "ads?.init(this)"),
+                             ("    @Inject lateinit var ads: AdsManager\n", "ads!!.init(this)"),
+                             ("", "it.helper.init(this)"), ("", "super.helper.init(this)")):
+            with self.subTest(call=call):
+                app = self.kt_app(member, "        " + call + "\n")
+                self.assertEqual(self.and02({"app/src/App.kt": app, "app/src/ConsentManager.kt": self.KT_MANAGER}),
+                                 "finding:app/src/ConsentManager.kt")
+
+    def test_this_or_safe_call_on_typed_receiver_passes(self):
+        for call in ("this.consentManager.init(this)", "consentManager?.init(this)", "consentManager!!.init(this)"):
+            with self.subTest(call=call):
+                app = self.kt_app("    @Inject lateinit var consentManager: ConsentManager\n", "        " + call + "\n")
+                self.assertEqual(self.and02({"app/src/App.kt": app, "app/src/ConsentManager.kt": self.KT_MANAGER}), "pass")
+
+    def test_on_create_overload_is_not_the_lifecycle_seed(self):
+        app = (self.README_APP + "    }\n    fun onCreate(reason: String) {\n        " + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+        java = (self.JAVA_APP_CALLS + "    }\n    public void onCreate(String reason) {\n        AxeptioSDK.initialize(this, options);\n"
+                "    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": java}), "finding:app/src/App.java")
+
+    def test_overload_with_other_arity_is_not_reached(self):
+        app = (self.README_APP + "        setup()\n    }\n    private fun setup() { }\n    private fun setup(n: Int) {\n        "
+               + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "finding:app/src/App.kt")
+        java = (self.JAVA_APP_CALLS + "        setup();\n    }\n    private void setup() { }\n    private void setup(int n) {\n"
+                "        AxeptioSDK.initialize(this, options);\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": java}), "finding:app/src/App.java")
+
+    def test_call_matching_overload_arity_passes(self):
+        for decl, call in (("private fun setup(n: Int, m: Map<String, Int> = emptyMap())", "setup(1)"),
+                           ("private fun setup(vararg names: String)", "setup(\"a\", \"b\")"),
+                           ("private fun setup(onDone: () -> Unit)", "setup { }"),
+                           ("private fun setup(n: Int, onDone: () -> Unit)", "setup(1) { }"),
+                           ("private fun setup(onDone: () -> Unit, n: Int)", "setup({ }, 1)")):
+            with self.subTest(decl=decl):
+                app = (self.README_APP + "        " + call + "\n    }\n    " + decl + " {\n        " + self.KT_INIT
+                       + "\n    }\n    private fun setup(a: Int, b: Int, c: Int, d: Int, e: Int) { }\n}\n")
+                self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_local_expression_fun_does_not_take_the_next_block(self):
+        app = self.README_APP + '        fun tag() = "App"\n        if (ready) { setup() }\n    }\n' + self.KT_SETUP
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_bodiless_member_of_nested_class_is_closed_with_its_class(self):
+        app = (self.README_APP + "        x()\n    }\n    abstract class Inner {\n        abstract fun setup()\n    }\n"
+               "    private fun x() {\n        " + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
+    def test_java_loop_block_in_instance_initializer_is_not_a_method(self):
+        app = (self.JAVA_APP_CALLS + "        while (busy) step();\n    }\n"
+               "    { if (debug) log(); else while (busy) { AxeptioSDK.initialize(this, options); } }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.java": app}), "finding:app/src/App.java")
+
+    def test_val_inside_default_lambda_keeps_fun_open(self):
+        app = (self.README_APP + "        setup()\n    }\n    private fun setup(onDone: () -> Unit = { val y = 1 }) {\n"
+               "        " + self.KT_INIT + "\n    }\n}\n")
+        self.assertEqual(self.and02({"app/src/App.kt": app}), "pass")
+
     def test_and02_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AND-02"), 2)
 
