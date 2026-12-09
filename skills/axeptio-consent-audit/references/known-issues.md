@@ -62,4 +62,4 @@ Behaviour changes (not defects) in SDK 1.5.0:
 
 ## Guide gaps (not checkable yet)
 
-None at the pinned guide commit.
+None at the pinned guide tag.
