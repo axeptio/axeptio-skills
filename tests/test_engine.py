@@ -1108,6 +1108,23 @@ class SnippetTest(unittest.TestCase):
                                  "app/src/AxeptioStarter.kt": self.retry_starter(drop={step})})
                 self.assertEqual(got["AND-05"], "finding:app/src/AxeptioStarter.kt")
 
+    def test_config_fetch_failed_policy_step_in_a_comment_or_string_does_not_count(self):
+        # The retry policy must be code: a commented-out gate or a log message naming it is not one.
+        for step, fake in (("gate", "        // if (error !is AxeptioError.Network) return\n"),
+                           ("online", '            Log.d("t", "wait for NET_CAPABILITY_VALIDATED")\n')):
+            with self.subTest(step=step):
+                text = self.retry_starter(drop={step}).replace("        attempts++\n", "        attempts++\n" + fake, 1)
+                got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+                self.assertEqual(got["AND-05"], "finding:app/src/AxeptioStarter.kt")
+
+    def test_config_fetch_failed_retry_through_an_expression_body_helper_passes(self):
+        text = self.retry_starter().replace(
+            "    private fun initializeSdk() {\n        lastError = null\n"
+            "        AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n    }\n",
+            "    private fun initializeSdk() = AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n")
+        got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+        self.assertEqual(got["AND-05"], "pass")
+
     def test_and05_rule_change_retires_old_findings(self):
         self.assertEqual(audit.REVISION.get("AND-05"), 2)
 

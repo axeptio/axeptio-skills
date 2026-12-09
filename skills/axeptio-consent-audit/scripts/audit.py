@@ -748,15 +748,22 @@ RETRY_POLICY = (
 )
 
 
-def _kt_bodies(c: Ctx) -> dict:
-    """Kotlin function name -> its body: the lines from its `fun` to the next `fun` of the same file."""
+def _kt_texts(c: Ctx) -> dict:
+    """Kotlin sources with comments and string contents blanked, so only code counts."""
+    return {rel: _blank_kotlin("\n".join(lines)) for rel, lines in c.repo.files.items() if rel.endswith(".kt")}
+
+
+def _kt_bodies(texts: dict) -> dict:
+    """Kotlin function name -> its lines, from its name to the end of its body (Kotlin scanner of AND-02).
+
+    From the name, not body_start: an expression body with a trailing lambda (`= f(x) { }`)
+    starts its scanned body at the lambda, after the call that matters.
+    """
     bodies: dict[str, list[str]] = {}
-    for rel, lines in c.repo.files.items():
-        if not rel.endswith(".kt"):
-            continue
-        starts = [(i, m.group(1)) for i, l in enumerate(lines) for m in [re.search(KT_FUN, l)] if m]
-        for (i, name), nxt in zip(starts, starts[1:] + [(len(lines), None)]):
-            bodies.setdefault(name, []).extend(lines[i:nxt[0]])
+    for text in texts.values():
+        for e in _scan(text, False)[1]:
+            if e.kind == "fun" and e.body_start is not None:
+                bodies.setdefault(e.name, []).extend(text[e.at:e.body_end].split("\n"))
     return bodies
 
 
@@ -778,10 +785,12 @@ def c_and05(c: Ctx):
     if not hits:
         c.absent("AND-05", "ConfigFetchFailed handling", r"consentStatusFlow", r"AxeptioSDK\.initialize")
         return
-    bodies = _kt_bodies(c)
+    texts = _kt_texts(c)
+    bodies = _kt_bodies(texts)
     best = None
     for rel, n, line in hits:
-        scope = _reach(c.repo.files[rel][n - 1:n + 6], bodies)
+        lines = texts[rel].split("\n") if rel in texts else c.repo.files[rel]
+        scope = _reach(lines[n - 1:n + 6], bodies)
         # The handler must shut the SDK down, then re-initialise, directly or through helpers.
         if not (any("shutdown(" in l for l in scope) and any(re.search(r"AxeptioSDK\.initialize\(", l) for l in scope)):
             continue
