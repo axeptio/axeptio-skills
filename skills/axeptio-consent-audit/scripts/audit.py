@@ -420,19 +420,25 @@ def _xcode_targets(project: str, text: str) -> dict[str, set[str]]:
         return {posixpath.normpath(root.as_posix()): {"unknown"}}  # unreadable: its whole folder stays a finding
     parent = {child: gid for gid, o in objects.items() if o.get("isa") in PBX_GROUPS for child in o.get("children", [])}
 
+    main = next((o.get("mainGroup") for o in objects.values() if o.get("isa") == "PBXProject"), None)
+
     def path(oid):
-        if oid not in objects:
-            return None
         parts = []
-        while oid is not None:
-            o = objects.get(oid, {})
+        for _ in objects:  # bounded: a malformed group cycle stays unresolved
+            o = objects.get(oid)
+            if o is None:
+                return None  # dangling, or orphaned: no group leads to the main group
             if "path" in o:
                 parts.append(o["path"])
             if o.get("sourceTree") == "SOURCE_ROOT":
                 break
             if o.get("sourceTree") != "<group>":
                 return None  # SDK, build products or absolute: not a repo file
+            if oid == main:
+                break
             oid = parent.get(oid)
+        else:
+            return None
         return posixpath.normpath(root.joinpath(*reversed(parts)).as_posix())
 
     found: dict[str, set[str]] = {}
@@ -505,8 +511,8 @@ def _spm_targets(package: str, text: str) -> dict[str, set[str]]:
     root, found, pos = pathlib.PurePosixPath(package).parent, {}, 0
     unknown = {posixpath.normpath(root.as_posix()): {"unknown"}}
     masked = _swift_mask(text)
-    if masked is None:
-        return unknown
+    if masked is None or any(masked.count(o) != masked.count(c) for o, c in ("()", "[]", "{}")):
+        return unknown  # unreadable literal or unbalanced delimiters: declarations cannot be delimited
     while m := SPM_TARGET.search(masked, pos):
         _, pos = _args(masked, m.end() - 1)  # resume after the declaration: nested .target(name:) are dependencies
         named = _spm_args(masked, text, m.end(), pos - 1)

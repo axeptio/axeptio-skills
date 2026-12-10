@@ -1201,10 +1201,19 @@ class SnippetTest(unittest.TestCase):
         for target in ('.testTarget(name: "KitTests", path: "Tests/KitTests', '.testTarget(name: "KitTests", path: "Tests/\\(kit)")',
                        '.testTarget(name: "KitTests", path: root + "/KitTests")', '.testTarget(name: "KitTests", path: #"Tests"#)',
                        '.testTarget(name: "KitTests") /* unterminated',
-                       '.testTarget(name: "KitTests"),\n    .target(name: "Kit", path: kitPath)'):
+                       '.testTarget(name: "KitTests"),\n    .target(name: "Kit", path: kitPath)',
+                       '.testTarget(name: "KitTests", path: "Tests/KitTests"',
+                       '.testTarget(name: "KitTests", dependencies: ["Kit")'):
             with self.subTest(target=target):
                 package = f'let package = Package(name: "Kit", targets: [\n    {target},\n])\n'
                 self.assertEqual(self.ios_auth04(rel, {"Package.swift": package}), f"finding:{rel}")
+
+    def test_auth04_fires_for_a_file_excluded_from_a_spm_test_target_but_built_by_a_library(self):
+        rel = "Tests/KitTests/EnvTests.swift"
+        package = ('let package = Package(name: "Kit", targets: [\n'
+                   '    .testTarget(name: "KitTests", exclude: ["EnvTests.swift"]),\n'
+                   '    .target(name: "Kit", path: "Tests/KitTests", sources: ["EnvTests.swift"]),\n])\n')
+        self.assertEqual(self.ios_auth04(rel, {"Package.swift": package}), f"finding:{rel}")
 
     def test_auth04_fires_in_spm_library_target(self):
         rel = "Sources/Kit/Env.swift"
@@ -1255,6 +1264,8 @@ class SnippetTest(unittest.TestCase):
             "in no target": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests]).replace(
                 "isa = PBXSourcesBuildPhase", "isa = PBXResourcesBuildPhase")},
             "unparseable": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests])[:-40]},
+            "orphaned file reference": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests]).replace(
+                "path = EnvTests.swift;", "path = AppTests/EnvTests.swift;").replace("children = (R100, )", "children = ( )")},
             "second project unparseable": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests]),
                                            "Tools.xcodeproj/project.pbxproj": "<<<<<<< HEAD\n{ objects = { }; }\n"},
             "other project folder": {"Other/App.xcodeproj/project.pbxproj": self.pbxproj([tests])},
