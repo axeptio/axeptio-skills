@@ -454,14 +454,63 @@ def _xcode_targets(project: str, text: str) -> dict[str, set[str]]:
 
 
 SPM_TARGET = re.compile(r"\.(testTarget|target|executableTarget|macro|plugin)\s*\(")
+SPM_ARG = re.compile(r"\b(name|path)\s*:\s*")
+SWIFT_NOISE = re.compile(r'//[^\n]*|/\*|#+"|"""|"(?:\\.|[^"\\\n])*"?')
+
+
+def _swift_mask(text: str) -> str | None:
+    """text with comments and string contents blanked, same length; None for a literal the audit does not read
+    (unterminated, raw, multi-line or interpolated)."""
+    out, pos = [], 0
+    while m := SWIFT_NOISE.search(text, pos):
+        tok, end = m.group(0), m.end()
+        if tok == "/*":
+            level = 1
+            while level:  # Swift block comments nest
+                if end >= len(text):
+                    return None
+                step = text[end:end + 2]
+                level += {"/*": 1, "*/": -1}.get(step, 0)
+                end += 2 if step in ("/*", "*/") else 1
+            body = re.sub(r"[^\n]", " ", text[m.start():end])
+        elif tok.startswith("//"):
+            body = " " * len(tok)
+        elif tok[0] == "#" or tok == '"""' or len(tok) < 2 or tok[-1] != '"' or "\\(" in tok:
+            return None
+        else:
+            body = '"' + " " * (len(tok) - 2) + '"'
+        out += [text[pos:m.start()], body]
+        pos = end
+    return "".join(out) + text[pos:]
+
+
+def _spm_args(masked: str, text: str, start: int, close: int) -> dict[str, str] | None:
+    """name and path of the declaration whose arguments span masked[start:close]; None when one is not a literal."""
+    named = {}
+    for m in SPM_ARG.finditer(masked, start, close):
+        before = masked[start:m.start()]
+        if sum(map(before.count, "([{")) != sum(map(before.count, ")]}")):
+            continue  # nested, e.g. .product(name:) in dependencies
+        lit = re.compile(r'"( *)"\s*(?:,|$)').match(masked, m.end(), close)
+        if not lit:
+            return None
+        named[m.group(1)] = text[lit.start(1):lit.end(1)]
+    return named
 
 
 def _spm_targets(package: str, text: str) -> dict[str, set[str]]:
-    """Repo folder of each Package.swift target to its kind: "test" for .testTarget, else "ship"."""
+    """Repo folder of each Package.swift target to its kind: "test" for .testTarget, else "ship";
+    the whole package folder is "unknown" when a declaration cannot be read."""
     root, found, pos = pathlib.PurePosixPath(package).parent, {}, 0
-    while m := SPM_TARGET.search(text, pos):
-        args, pos = _args(text, m.end() - 1)  # resume after the declaration: nested .target(name:) are dependencies
-        named = dict(re.match(r'\s*(\w+)\s*:\s*"([^"]*)"', a).groups() for a in args if re.match(r'\s*\w+\s*:\s*"', a))
+    unknown = {posixpath.normpath(root.as_posix()): {"unknown"}}
+    masked = _swift_mask(text)
+    if masked is None:
+        return unknown
+    while m := SPM_TARGET.search(masked, pos):
+        _, pos = _args(masked, m.end() - 1)  # resume after the declaration: nested .target(name:) are dependencies
+        named = _spm_args(masked, text, m.end(), pos - 1)
+        if named is None:
+            return unknown
         if "name" not in named:
             continue
         test = m.group(1) == "testTarget"

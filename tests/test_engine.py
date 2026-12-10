@@ -1179,6 +1179,33 @@ class SnippetTest(unittest.TestCase):
                 package = "Kit/Package.swift" if rel.startswith("Kit/") else "Package.swift"
                 self.assertEqual(self.ios_auth04(rel, {package: self.PACKAGE}), "pass")
 
+    def test_auth04_reads_spm_literals_with_commas_and_comments(self):
+        for rel, target in (("Tests/Kit,Extra/EnvTests.swift", '.testTarget(name: "KitTests", path: "Tests/Kit,Extra")'),
+                            ("Tests/A,B/EnvTests.swift", '.testTarget(name: "A,B", dependencies: ["Kit"])'),
+                            ("Checks/Legacy/EnvTests.swift", '.testTarget(name: "KitTests", // moved (legacy\n        path: "Checks/Legacy")'),
+                            ("Checks/Legacy/EnvTests.swift", '.testTarget(name: "KitTests", /* moved (legacy */ path: "Checks/Legacy")')):
+            with self.subTest(target=target):
+                package = f'let package = Package(name: "Kit", targets: [\n    .target(name: "Kit"),\n    {target},\n])\n'
+                self.assertEqual(self.ios_auth04(rel, {"Package.swift": package}), "pass")
+
+    def test_auth04_ignores_spm_declarations_in_comments_and_strings(self):
+        fake = '.testTarget(name: "Fake", path: "App")'
+        for package in (f"// {fake}\n", f"/* old:\n   {fake} */\n", f"/* a /* nested */ {fake} */\n",
+                        f'let note = "{fake.replace(chr(34), chr(92) + chr(34))}"\n',
+                        f'.target(name: "Kit", path: "Sources/Kit" /* , {fake} */)\n'):
+            with self.subTest(package=package):
+                self.assertEqual(self.ios_auth04("App/Env.swift", {"Package.swift": package}), "finding:App/Env.swift")
+
+    def test_auth04_fires_when_package_swift_is_unreadable(self):
+        rel = "Tests/KitTests/EnvTests.swift"
+        for target in ('.testTarget(name: "KitTests", path: "Tests/KitTests', '.testTarget(name: "KitTests", path: "Tests/\\(kit)")',
+                       '.testTarget(name: "KitTests", path: root + "/KitTests")', '.testTarget(name: "KitTests", path: #"Tests"#)',
+                       '.testTarget(name: "KitTests") /* unterminated',
+                       '.testTarget(name: "KitTests"),\n    .target(name: "Kit", path: kitPath)'):
+            with self.subTest(target=target):
+                package = f'let package = Package(name: "Kit", targets: [\n    {target},\n])\n'
+                self.assertEqual(self.ios_auth04(rel, {"Package.swift": package}), f"finding:{rel}")
+
     def test_auth04_fires_in_spm_library_target(self):
         rel = "Sources/Kit/Env.swift"
         self.assertEqual(self.ios_auth04(rel, {"Package.swift": self.PACKAGE}), f"finding:{rel}")
