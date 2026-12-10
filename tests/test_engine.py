@@ -1118,6 +1118,141 @@ class SnippetTest(unittest.TestCase):
         rel = "debug/Env.kt"
         self.assertEqual(self.auth04(rel), f"finding:{rel}")
 
+    STAGING_SWIFT = "import AxeptioSDK\nlet environment: AxeptioEnvironment = .staging\n"
+    UNIT, UI, APP = ("com.apple.product-type.bundle.unit-test", "com.apple.product-type.bundle.ui-testing",
+                     "com.apple.product-type.application")
+
+    @staticmethod
+    def pbxproj(targets, synced=""):
+        """A minimal project.pbxproj: one group per folder under the main group; each target compiles its files."""
+        objs, folders, refs, ids = [], {}, {}, iter(range(100, 1000))
+        for f in sorted({f for _, _, files in targets for f in files}):
+            folder, name = f.rsplit("/", 1)
+            refs[f] = f"R{next(ids)}"
+            objs.append(f'{refs[f]} /* {name} */ = {{isa = PBXFileReference; lastKnownFileType = sourcecode.swift; '
+                        f'path = {name}; sourceTree = "<group>"; }};')
+            folders.setdefault(folder, []).append(refs[f])
+        groups, tids = [], []
+        for folder, children in folders.items():
+            groups.append(f"G{next(ids)}")
+            objs.append(f'{groups[-1]} = {{isa = PBXGroup; children = ({", ".join(children)}, ); '
+                        f'path = {folder}; sourceTree = "<group>"; }};')
+        for name, product_type, files in targets:
+            bids = [f"B{next(ids)}" for _ in files]
+            objs += [f"{b} /* in Sources */ = {{isa = PBXBuildFile; fileRef = {refs[f]}; }};" for b, f in zip(bids, files)]
+            phase, tids = f"P{next(ids)}", tids + [f"T{next(ids)}"]
+            objs.append(f'{phase} /* Sources */ = {{isa = PBXSourcesBuildPhase; files = ({", ".join(bids)}, ); }};')
+            objs.append(f'{tids[-1]} /* {name} */ = {{isa = PBXNativeTarget; buildPhases = ({phase}, ); name = {name}; '
+                        f'productType = "{product_type}"; }};')
+        objs.append(f'M1 = {{isa = PBXGroup; children = ({", ".join(groups)}, ); sourceTree = "<group>"; }};')
+        objs.append(f'J1 /* Project object */ = {{isa = PBXProject; mainGroup = M1; targets = ({", ".join(tids)}, ); }};')
+        return ("// !$*UTF8*$!\n{\n\tarchiveVersion = 1;\n\tobjects = {\n" + "\n".join(objs) + synced
+                + "\n\t};\n\trootObject = J1;\n}\n")
+
+    def ios_auth04(self, rel, project):
+        return self.scan({"Package.resolved": self.IOS_PIN, "App/App.swift": "import AxeptioSDK\n",
+                          rel: self.STAGING_SWIFT, **project})["AUTH-04"]
+
+    def test_auth04_skips_swift_only_in_xcode_test_targets(self):
+        for product_type in (self.UNIT, self.UI):
+            for root in ("", "ios/"):
+                with self.subTest(product_type=product_type, root=root):
+                    project = self.pbxproj([("App", self.APP, ["App/App.swift"]),
+                                            ("AppTests", product_type, ["AppTests/EnvTests.swift"])])
+                    files = {f"{root}App.xcodeproj/project.pbxproj": project}
+                    self.assertEqual(self.ios_auth04(f"{root}AppTests/EnvTests.swift", files), "pass")
+
+    def test_auth04_resolves_project_root_relative_file_references(self):
+        project = self.pbxproj([("App", self.APP, ["App/App.swift"]), ("AppTests", self.UNIT, ["AppTests/EnvTests.swift"])])
+        project = project.replace('path = EnvTests.swift; sourceTree = "<group>"', "path = Checks/EnvTests.swift; sourceTree = SOURCE_ROOT")
+        self.assertEqual(self.ios_auth04("Checks/EnvTests.swift", {"App.xcodeproj/project.pbxproj": project}), "pass")
+
+    PACKAGE = ('// swift-tools-version:5.9\nimport PackageDescription\nlet package = Package(name: "Kit", targets: [\n'
+               '    .target(name: "Kit", dependencies: [.product(name: "AxeptioSDK", package: "native-ios-sdk")]),\n'
+               '    .testTarget(name: "KitTests", dependencies: [.target(name: "Kit")]),\n'
+               '    .testTarget(name: "KitIntegration", dependencies: ["Kit"], path: "Checks/Integration"),\n])\n')
+
+    def test_auth04_skips_swift_only_in_spm_test_targets(self):
+        for rel in ("Tests/KitTests/EnvTests.swift", "Checks/Integration/EnvTests.swift",
+                    "Kit/Tests/KitTests/EnvTests.swift"):
+            with self.subTest(rel=rel):
+                package = "Kit/Package.swift" if rel.startswith("Kit/") else "Package.swift"
+                self.assertEqual(self.ios_auth04(rel, {package: self.PACKAGE}), "pass")
+
+    def test_auth04_fires_in_spm_library_target(self):
+        rel = "Sources/Kit/Env.swift"
+        self.assertEqual(self.ios_auth04(rel, {"Package.swift": self.PACKAGE}), f"finding:{rel}")
+
+    def test_auth04_fires_for_swift_shared_by_app_and_test_targets(self):
+        rel = "Shared/Env.swift"
+        project = self.pbxproj([("App", self.APP, ["App/App.swift", rel]), ("AppTests", self.UNIT, [rel])])
+        self.assertEqual(self.ios_auth04(rel, {"App.xcodeproj/project.pbxproj": project}), f"finding:{rel}")
+        package = self.PACKAGE.replace('    .testTarget(name: "KitTests"',
+                                       '    .executableTarget(name: "Tool", path: "Tests"),\n    .testTarget(name: "KitTests"')
+        rel = "Tests/KitTests/EnvTests.swift"
+        self.assertEqual(self.ios_auth04(rel, {"Package.swift": package}), f"finding:{rel}")
+
+    def test_auth04_fires_for_swift_in_an_xcode_app_target_and_a_spm_test_target(self):
+        rel = "Tests/KitTests/EnvTests.swift"
+        project = self.pbxproj([("App", self.APP, ["App/App.swift", rel])])
+        self.assertEqual(self.ios_auth04(rel, {"App.xcodeproj/project.pbxproj": project, "Package.swift": self.PACKAGE}),
+                         f"finding:{rel}")
+
+    def test_auth04_fires_in_app_extension_targets(self):
+        for product_type in ("com.apple.product-type.app-extension", "com.apple.product-type.framework"):
+            with self.subTest(product_type=product_type):
+                rel = "Widget/Env.swift"
+                project = self.pbxproj([("App", self.APP, ["App/App.swift"]), ("Widget", product_type, [rel])])
+                self.assertEqual(self.ios_auth04(rel, {"App.xcodeproj/project.pbxproj": project}), f"finding:{rel}")
+
+    SYNCED = ('\nS1 = {isa = PBXFileSystemSynchronizedRootGroup; path = AppTests; sourceTree = "<group>"; };'
+              '\nT9 /* AppTests */ = {isa = PBXNativeTarget; buildPhases = ( ); fileSystemSynchronizedGroups = (S1, ); '
+              'name = AppTests; productType = "com.apple.product-type.bundle.unit-test"; };')
+
+    def synced_project(self, synced=SYNCED):
+        project = self.pbxproj([("App", self.APP, ["App/App.swift"])], synced)
+        return project.replace("M1 = {isa = PBXGroup; children = (G", "M1 = {isa = PBXGroup; children = (S1, G")
+
+    def test_auth04_skips_swift_in_a_synchronized_test_folder(self):
+        project = self.synced_project()
+        self.assertEqual(self.ios_auth04("AppTests/EnvTests.swift", {"App.xcodeproj/project.pbxproj": project}), "pass")
+
+    def test_auth04_fires_when_target_membership_is_unknown(self):
+        rel = "AppTests/EnvTests.swift"
+        tests = ("AppTests", self.UNIT, [rel])
+        exceptions = self.SYNCED.replace("path = AppTests;", "exceptions = (E1, ); path = AppTests;") + (
+            "\nE1 = {isa = PBXFileSystemSynchronizedBuildFileExceptionSet; membershipExceptions = (EnvTests.swift, ); target = T9; };")
+        cases = {
+            "no project": {},
+            "not referenced": {"App.xcodeproj/project.pbxproj": self.pbxproj([("App", self.APP, ["App/App.swift"])])},
+            "in no target": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests]).replace(
+                "isa = PBXSourcesBuildPhase", "isa = PBXResourcesBuildPhase")},
+            "unparseable": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests])[:-40]},
+            "other project folder": {"Other/App.xcodeproj/project.pbxproj": self.pbxproj([tests])},
+            "synchronized folder with exceptions": {"App.xcodeproj/project.pbxproj": self.synced_project(exceptions)},
+            "build products reference": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests]).replace(
+                'path = EnvTests.swift; sourceTree = "<group>"', "path = EnvTests.swift; sourceTree = BUILT_PRODUCTS_DIR")},
+            "build file without a file reference": {"App.xcodeproj/project.pbxproj": self.pbxproj(
+                [("AppTests", self.UNIT, ["AppTests/Other.swift"])]).replace("fileRef = ", "productRef = ")},
+            "SPM target named by a variable": {"Package.swift": '.testTarget(name: suite, path: "AppTests")\n'},
+        }
+        for case, project in cases.items():
+            with self.subTest(case=case):
+                self.assertEqual(self.ios_auth04(rel, project), f"finding:{rel}")
+
+    def test_plist_parses_old_style_property_lists(self):
+        text = '// !$*UTF8*$!\n{ a = "x y"; /* c */ l = (b, "c/d", ); n = { k = v; }; }\n'
+        self.assertEqual(audit._plist(text), {"a": "x y", "l": ["b", "c/d"], "n": {"k": "v"}})
+
+    def test_plist_rejects_malformed_text(self):
+        for text in ("{ a = b; } /* open", "{ a b; }", "{ a = b }", "{ a = ; }", "{ l = (b c); }", "{ a = b; } c", "{ a = b;"):
+            with self.subTest(text=text):
+                with self.assertRaises((ValueError, IndexError)):
+                    audit._plist(text)
+
+    def test_auth04_revision_is_bumped(self):
+        self.assertEqual(audit.REVISION.get("AUTH-04"), 3)
+
     IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}'
 
     def test_ios_toolchain_without_xcode_version_stays_manual(self):

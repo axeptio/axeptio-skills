@@ -15,6 +15,7 @@ import fnmatch
 import hashlib
 import json
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -24,7 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 2, "AND-02": 2}
+REVISION: dict[str, int] = {"AUTH-04": 3, "AND-02": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -358,14 +359,143 @@ def _not_shipped(rel: str) -> bool:
     return any(fnmatch.fnmatchcase(source_set, p) for p in NOT_SHIPPED_SOURCE_SETS)
 
 
+PLIST_TOKEN = re.compile(r'\s+|//[^\n]*|/\*.*?\*/|"((?:[^"\\]|\\.)*)"|((?:[^\s"=;,(){}/]|/(?![/*]))+)|([=;,(){}])', re.S)
+
+
+def _plist(text: str):
+    """Parse an old-style (OpenStep) property list such as project.pbxproj; ValueError or IndexError when malformed."""
+    toks, pos = [], 0
+    while pos < len(text):
+        m = PLIST_TOKEN.match(text, pos)
+        if not m:
+            raise ValueError(f"unexpected character at {pos}")
+        pos = m.end()
+        if m.lastindex:
+            toks.append((m.lastindex == 3, m.group(m.lastindex)))
+
+    def value(i):
+        punct, v = toks[i]
+        if not punct:
+            return v, i + 1
+        if v == "{":
+            d, i = {}, i + 1
+            while toks[i] != (True, "}"):
+                if toks[i][0] or toks[i + 1] != (True, "="):
+                    raise ValueError("expected key =")
+                d[toks[i][1]], i = value(i + 2)
+                if toks[i] != (True, ";"):
+                    raise ValueError("expected ;")
+                i += 1
+            return d, i + 1
+        if v == "(":
+            items, i = [], i + 1
+            while toks[i] != (True, ")"):
+                item, i = value(i)
+                items.append(item)
+                if toks[i] == (True, ","):
+                    i += 1
+                elif toks[i] != (True, ")"):
+                    raise ValueError("expected , or )")
+            return items, i + 1
+        raise ValueError(f"unexpected {v}")
+
+    root, end = value(0)
+    if end != len(toks):
+        raise ValueError("trailing tokens")
+    return root
+
+
+TEST_PRODUCT_TYPES = {"com.apple.product-type.bundle.unit-test", "com.apple.product-type.bundle.ui-testing"}
+PBX_GROUPS = {"PBXGroup", "PBXVariantGroup"}
+
+
+def _xcode_targets(project: str, text: str) -> dict[str, set[str]]:
+    """Repo path of each file (or Xcode 16 synchronized folder) a target compiles, to the kinds of those targets:
+    "test" (unit or UI test bundle), "ship" (any other product) or "unknown" (folder with membership exceptions)."""
+    try:
+        objects = {k: o for k, o in _plist(text)["objects"].items() if isinstance(o, dict)}
+    except (ValueError, IndexError, KeyError, TypeError, AttributeError):
+        return {}
+    root = pathlib.PurePosixPath(project).parent.parent  # the folder holding App.xcodeproj
+    parent = {child: gid for gid, o in objects.items() if o.get("isa") in PBX_GROUPS for child in o.get("children", [])}
+
+    def path(oid):
+        if oid not in objects:
+            return None
+        parts = []
+        while oid is not None:
+            o = objects.get(oid, {})
+            if "path" in o:
+                parts.append(o["path"])
+            if o.get("sourceTree") == "SOURCE_ROOT":
+                break
+            if o.get("sourceTree") != "<group>":
+                return None  # SDK, build products or absolute: not a repo file
+            oid = parent.get(oid)
+        return posixpath.normpath(root.joinpath(*reversed(parts)).as_posix())
+
+    found: dict[str, set[str]] = {}
+
+    def add(oid, kind):
+        if (p := path(oid)) is not None:
+            found.setdefault(p, set()).add(kind)
+
+    for t in objects.values():
+        if t.get("isa") != "PBXNativeTarget":
+            continue
+        kind = "test" if t.get("productType") in TEST_PRODUCT_TYPES else "ship"
+        for phase in t.get("buildPhases", []):
+            if objects.get(phase, {}).get("isa") == "PBXSourcesBuildPhase":
+                for build_file in objects[phase].get("files", []):
+                    add(objects.get(build_file, {}).get("fileRef"), kind)
+        for group in t.get("fileSystemSynchronizedGroups", []):
+            add(group, "unknown" if objects.get(group, {}).get("exceptions") else kind)
+    return found
+
+
+SPM_TARGET = re.compile(r"\.(testTarget|target|executableTarget|macro|plugin)\s*\(")
+
+
+def _spm_targets(package: str, text: str) -> dict[str, set[str]]:
+    """Repo folder of each Package.swift target to its kind: "test" for .testTarget, else "ship"."""
+    root, found, pos = pathlib.PurePosixPath(package).parent, {}, 0
+    while m := SPM_TARGET.search(text, pos):
+        args, pos = _args(text, m.end() - 1)  # resume after the declaration: nested .target(name:) are dependencies
+        named = dict(re.match(r'\s*(\w+)\s*:\s*"([^"]*)"', a).groups() for a in args if re.match(r'\s*\w+\s*:\s*"', a))
+        if "name" not in named:
+            continue
+        test = m.group(1) == "testTarget"
+        folder = named.get("path", f"{'Tests' if test else 'Sources'}/{named['name']}")
+        found.setdefault(posixpath.normpath(root.joinpath(folder).as_posix()), set()).add("test" if test else "ship")
+    return found
+
+
+def _ios_targets(repo: Repo) -> dict[str, set[str]]:
+    index: dict[str, set[str]] = {}
+    for rel in repo.files:
+        name = pathlib.PurePosixPath(rel).name
+        resolve = {"project.pbxproj": _xcode_targets, "Package.swift": _spm_targets}.get(name)
+        for p, kinds in (resolve(rel, repo.text(rel)) if resolve else {}).items():
+            index.setdefault(p, set()).update(kinds)
+    return index
+
+
+def _ios_test_only(index: dict[str, set[str]], rel: str) -> bool:
+    """Only test targets compile rel. Unresolved membership is not test-only, so it stays a finding."""
+    p = pathlib.PurePosixPath(rel)
+    return set().union(*(index.get(a.as_posix(), set()) for a in (p, *p.parents))) == {"test"}
+
+
 def c_auth04(c: Ctx):
     hits = []
     for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
         window = c.repo.files[rel][max(0, n - 4):n]
         if not _not_shipped(rel) and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
             hits.append((rel, n, line))
-    for rel, n, line in c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"}):
-        if not _ios_debug_guarded(c.repo.files[rel], n - 1):
+    swift = c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"})
+    targets = _ios_targets(c.repo) if swift else {}
+    for rel, n, line in swift:
+        if not _ios_debug_guarded(c.repo.files[rel], n - 1) and not _ios_test_only(targets, rel):
             hits.append((rel, n, line))
     c.emit("AUTH-04", "finding" if hits else "pass", hits)
 
