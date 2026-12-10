@@ -1255,6 +1255,8 @@ class SnippetTest(unittest.TestCase):
             "in no target": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests]).replace(
                 "isa = PBXSourcesBuildPhase", "isa = PBXResourcesBuildPhase")},
             "unparseable": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests])[:-40]},
+            "second project unparseable": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests]),
+                                           "Tools.xcodeproj/project.pbxproj": "<<<<<<< HEAD\n{ objects = { }; }\n"},
             "other project folder": {"Other/App.xcodeproj/project.pbxproj": self.pbxproj([tests])},
             "synchronized folder with exceptions": {"App.xcodeproj/project.pbxproj": self.synced_project(exceptions)},
             "build products reference": {"App.xcodeproj/project.pbxproj": self.pbxproj([tests]).replace(

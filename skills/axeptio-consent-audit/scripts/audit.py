@@ -411,12 +411,13 @@ PBX_GROUPS = {"PBXGroup", "PBXVariantGroup"}
 
 def _xcode_targets(project: str, text: str) -> dict[str, set[str]]:
     """Repo path of each file (or Xcode 16 synchronized folder) a target compiles, to the kinds of those targets:
-    "test" (unit or UI test bundle), "ship" (any other product) or "unknown" (folder with membership exceptions)."""
+    "test" (unit or UI test bundle), "ship" (any other product) or "unknown" (folder with membership exceptions,
+    or the project's whole folder when the project cannot be parsed)."""
+    root = pathlib.PurePosixPath(project).parent.parent  # the folder holding App.xcodeproj
     try:
         objects = {k: o for k, o in _plist(text)["objects"].items() if isinstance(o, dict)}
     except (ValueError, IndexError, KeyError, TypeError, AttributeError):
-        return {}
-    root = pathlib.PurePosixPath(project).parent.parent  # the folder holding App.xcodeproj
+        return {posixpath.normpath(root.as_posix()): {"unknown"}}  # unreadable: its whole folder stays a finding
     parent = {child: gid for gid, o in objects.items() if o.get("isa") in PBX_GROUPS for child in o.get("children", [])}
 
     def path(oid):
