@@ -1306,7 +1306,75 @@ class SnippetTest(unittest.TestCase):
                          f"finding:{rel}")
 
     def test_auth04_revision_is_bumped(self):
-        self.assertEqual(audit.REVISION.get("AUTH-04"), 3)
+        self.assertEqual(audit.REVISION.get("AUTH-04"), 4)
+
+    STAGING_LINE = "let environment: AxeptioEnvironment = .staging\n"
+
+    def ios_guard(self, code):
+        """AUTH-04 outcome for App/Env.swift holding code; no project file, so target membership never exempts."""
+        rel = "App/Env.swift"
+        got = self.scan({"Package.resolved": self.IOS_PIN, "App/App.swift": "import AxeptioSDK\n",
+                         rel: "import AxeptioSDK\n" + code})["AUTH-04"]
+        return "finding" if got == f"finding:{rel}" else got
+
+    def guarded(self, condition):
+        return self.ios_guard(f"{condition}\n{self.STAGING_LINE}#endif\n")
+
+    def test_auth04_ios_listed_conditions_exempt(self):
+        for condition in ("#if DEBUG", "#if targetEnvironment(simulator)", "#if targetEnvironment( simulator )",
+                          "#if (DEBUG)", "#if DEBUG // dev builds", "#if DEBUG /* dev */"):
+            with self.subTest(condition=condition):
+                self.assertEqual(self.guarded(condition), "pass")
+
+    def test_auth04_ios_unlisted_conditions_are_findings(self):
+        for condition in ("#if DEBUG_MENU", "#if NODEBUG", "#if STAGING", "#if QA", "#if INTERNAL",
+                          "#if canImport(UIKit)", "#if os(iOS)", "#if targetEnvironment(macCatalyst)",
+                          "#if DEBUG &&", "#if (DEBUG", "#if"):
+            with self.subTest(condition=condition):
+                self.assertEqual(self.guarded(condition), "finding")
+
+    def test_auth04_ios_and_or_combinations(self):
+        for condition, expected in (("#if DEBUG && FOO", "pass"), ("#if FOO && DEBUG", "pass"),
+                                    ("#if DEBUG || STAGING", "finding"), ("#if STAGING || DEBUG", "finding"),
+                                    ("#if DEBUG || targetEnvironment(simulator)", "pass"),
+                                    ("#if FOO && (DEBUG || targetEnvironment(simulator))", "pass"),
+                                    ("#if (DEBUG || STAGING) && FOO", "finding")):
+            with self.subTest(condition=condition):
+                self.assertEqual(self.guarded(condition), expected)
+
+    def test_auth04_ios_negation_and_other_branches_are_findings(self):
+        line = self.STAGING_LINE
+        for code in (f"#if !DEBUG\n{line}#endif\n",
+                     f"#if !(DEBUG)\n{line}#endif\n",
+                     f"#if !targetEnvironment(simulator)\n{line}#endif\n",
+                     f"#if DEBUG\nlet a = 1\n#else\n{line}#endif\n",
+                     f"#if DEBUG\nlet a = 1\n#elseif STAGING\n{line}#endif\n",
+                     f"#if DEBUG\nlet a = 1\n#elseif STAGING\nlet b = 2\n#else\n{line}#endif\n",
+                     f"#if DEBUG\n#endif\n{line}"):
+            with self.subTest(code=code):
+                self.assertEqual(self.ios_guard(code), "finding")
+
+    def test_auth04_ios_elseif_of_a_listed_condition_exempts(self):
+        self.assertEqual(self.ios_guard(f"#if STAGING\nlet a = 1\n#elseif DEBUG\n{self.STAGING_LINE}#endif\n"), "pass")
+
+    def test_auth04_ios_nested_endif_does_not_end_the_outer_block(self):
+        line = self.STAGING_LINE
+        for code in (f"#if DEBUG\n#if FOO\nlet a = 1\n#endif\n{line}#endif\n",
+                     f"#if DEBUG\n#if FOO\nlet a = 1\n#else\n{line}#endif\n#endif\n",
+                     f"#if FOO\n#if DEBUG\n#if os(iOS)\nlet a = 1\n#endif\n{line}#endif\n#endif\n",
+                     f"#if STAGING\n#if DEBUG\nlet a = 1\n#endif\nlet b = 2\n#else\n#if DEBUG\n{line}#endif\n#endif\n"):
+            with self.subTest(code=code):
+                self.assertEqual(self.ios_guard(code), "pass")
+        self.assertEqual(self.ios_guard(f"#if DEBUG\n#if FOO\n#endif\n#endif\n{line}"), "finding")
+
+    def test_auth04_ios_not_shipped_conditions_are_a_declarative_tuple(self):
+        self.assertEqual(audit.NOT_SHIPPED_CONDITIONS, ("DEBUG", "targetEnvironment(simulator)"))
+        source = pathlib.Path(audit.__file__).read_text()
+        block = source.split("NOT_SHIPPED_CONDITIONS = (\n", 1)[1].split("\n)\n", 1)[0].splitlines()
+        self.assertEqual(len(block), len(audit.NOT_SHIPPED_CONDITIONS))
+        for entry in block:
+            with self.subTest(entry=entry):
+                self.assertRegex(entry, r'^\s+"[^"]+",\s+#\s+\S')
 
     IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}'
 

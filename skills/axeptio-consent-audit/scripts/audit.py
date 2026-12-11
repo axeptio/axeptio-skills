@@ -25,7 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 3, "AND-02": 2}
+REVISION: dict[str, int] = {"AUTH-04": 4, "AND-02": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -330,15 +330,93 @@ def c_auth03(c: Ctx):
     c.emit("AUTH-03", "finding" if hits else "pass", hits)
 
 
-def _ios_debug_guarded(lines, idx) -> bool:
-    depth_debug = False
+NOT_SHIPPED_CONDITIONS = (
+    "DEBUG",  # set by Xcode in SWIFT_ACTIVE_COMPILATION_CONDITIONS for the Debug configuration only
+    "targetEnvironment(simulator)",  # App Store and TestFlight binaries are device builds
+)
+
+SWIFT_DIRECTIVE = re.compile(r"^\s*#(if|elseif|else|endif)\b(.*)")
+SWIFT_CONDITION_TOKEN = re.compile(r"\s*(&&|\|\||!|\(|\)|[A-Za-z_]\w*(?:\s*\([^()]*\))?)")
+
+
+def _not_shipped_condition(text: str) -> bool:
+    """The Swift #if condition is false in every shipped build: a listed term, an && with one, an || of only them.
+
+    Anything else, negations and unparsable text included, is not proven never-shipped, so it stays a finding.
+    """
+    text = re.sub(r"/\*.*?\*/|//.*", "", text).strip()
+    tokens, pos = [], 0
+    while pos < len(text):
+        m = SWIFT_CONDITION_TOKEN.match(text, pos)
+        if not m:
+            return False
+        tokens.append(re.sub(r"\s+", "", m.group(1)))
+        pos = m.end()
+    if not tokens:
+        return False
+    i = 0
+
+    def disjunction() -> bool:
+        nonlocal i
+        result = conjunction()
+        while i < len(tokens) and tokens[i] == "||":
+            i += 1
+            result = conjunction() and result
+        return result
+
+    def conjunction() -> bool:
+        nonlocal i
+        result = term()
+        while i < len(tokens) and tokens[i] == "&&":
+            i += 1
+            result = term() or result
+        return result
+
+    def term() -> bool:
+        nonlocal i
+        if i >= len(tokens) or tokens[i] in ("&&", "||", ")"):
+            raise ValueError("expected a term")
+        token = tokens[i]
+        i += 1
+        if token == "!":
+            term()
+            return False
+        if token == "(":
+            result = disjunction()
+            if i >= len(tokens) or tokens[i] != ")":
+                raise ValueError("unbalanced parenthesis")
+            i += 1
+            return result
+        return token in NOT_SHIPPED_CONDITIONS
+
+    try:
+        result = disjunction()
+    except ValueError:
+        return False
+    return result and i == len(tokens)
+
+
+def _ios_not_shipped_guarded(lines, idx) -> bool:
+    """Line idx sits in an #if branch whose condition is never true in a shipped build, at any nesting depth.
+
+    One stack entry per open #if: whether its current branch is never shipped. An #elseif branch is never shipped
+    when its own condition is (it is an && with the negated earlier ones); an #else branch never is.
+    """
+    stack: list[bool] = []
     for line in lines[:idx]:
-        s = line.strip()
-        if s.startswith("#if") and "DEBUG" in s and "!DEBUG" not in s:
-            depth_debug = True
-        elif s.startswith("#else") or s.startswith("#endif"):
-            depth_debug = False
-    return depth_debug
+        m = SWIFT_DIRECTIVE.match(line)
+        if not m:
+            continue
+        keyword, condition = m.groups()
+        if keyword == "if":
+            stack.append(_not_shipped_condition(condition))
+        elif stack and keyword == "elseif":
+            stack[-1] = _not_shipped_condition(condition)
+        elif stack and keyword == "else":
+            stack[-1] = False
+        elif stack and keyword == "endif":
+            stack.pop()
+    return any(stack)
 
 
 NOT_SHIPPED_SOURCE_SETS = (
@@ -592,7 +670,7 @@ def c_auth04(c: Ctx):
     swift = c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"})
     targets = _ios_targets(c.repo) if swift else {}
     for rel, n, line in swift:
-        if not _ios_debug_guarded(c.repo.files[rel], n - 1) and not _ios_test_only(targets, rel):
+        if not _ios_not_shipped_guarded(c.repo.files[rel], n - 1) and not _ios_test_only(targets, rel):
             hits.append((rel, n, line))
     c.emit("AUTH-04", "finding" if hits else "pass", hits)
 
