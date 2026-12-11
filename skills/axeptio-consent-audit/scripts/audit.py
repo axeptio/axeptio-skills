@@ -25,7 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 3, "AND-02": 2}
+REVISION: dict[str, int] = {"AUTH-04": 4, "AND-02": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -351,12 +351,134 @@ NOT_SHIPPED_SOURCE_SETS = (
 )
 
 
-def _not_shipped(rel: str) -> bool:
+KMP_TEST_SOURCE_SETS = (
+    "commonTest",  # Kotlin Multiplatform common tests: never packaged
+    "androidUnitTest",  # KMP Android unit tests: test classpath only
+    "androidInstrumentedTest",  # KMP Android instrumented tests: separate test APK
+)
+
+KMP_TARGETS = (
+    "jvm", "js", "wasmJs", "wasmWasi",  # JVM and web targets: <name>Test
+    "iosArm64", "iosX64", "iosSimulatorArm64",  # iOS targets
+    "macosX64", "macosArm64", "tvosArm64", "tvosX64", "tvosSimulatorArm64",  # other Apple targets
+    "watchosArm32", "watchosArm64", "watchosX64", "watchosSimulatorArm64", "watchosDeviceArm64",  # watchOS targets
+    "linuxX64", "linuxArm64", "mingwX64",  # desktop native targets
+    "androidNativeArm32", "androidNativeArm64", "androidNativeX86", "androidNativeX64",  # Android native targets
+)
+
+DEFAULT_BUILD_TYPES = ("debug", "release")  # created by the Android Gradle plugin in every module
+
+GRADLE_COMMENT = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")
+GRADLE_ENTRY = re.compile(r"(?:\b(?:create|getByName|register|maybeCreate)\s*\(\s*[\"'](\w+)[\"']\s*\)|\b(\w+))\s*\{")
+DEBUGGABLE = re.compile(r"\b(?:isDebuggable|debuggable)\s*(?:=\s*|\(\s*|\s+)(true|false)\b")
+INIT_WITH_DEBUG = re.compile(r"\binitWith\s*\(?\s*(?:buildTypes\s*\.\s*)?(?:getByName\s*\(\s*[\"']debug[\"']\s*\)|debug\b)")
+DIMENSION = re.compile(r"\b(?:dimension|setDimension)\s*(?:=\s*|\(\s*|\s+)[\"'](\w+)[\"']")
+KMP_TARGET = re.compile(rf"\b({'|'.join(KMP_TARGETS)})\s*(?:\(\s*(?:[\"'](\w+)[\"'])?|\{{)")
+KMP_TEST_INTERMEDIATE = re.compile(r"\bval\s+(\w+)\s+by\s+(?:creating|getting)\s*\{|\b(?:create|getByName|register)\s*\(\s*[\"'](\w+)[\"']\s*\)\s*\{")
+
+
+def _source_set(rel: str) -> tuple[str, str] | None:
+    """(module directory, source set) of a file under <module>/src/<source set>/, else None."""
     parts = pathlib.PurePosixPath(rel).parts
     if "src" not in parts[:-1]:
-        return False
-    source_set = parts[parts.index("src") + 1]
-    return any(fnmatch.fnmatchcase(source_set, p) for p in NOT_SHIPPED_SOURCE_SETS)
+        return None
+    i = parts.index("src")
+    return "/".join(parts[:i]), parts[i + 1]
+
+
+def _not_shipped(rel: str) -> bool:
+    found = _source_set(rel)
+    return bool(found) and any(fnmatch.fnmatchcase(found[1], p) for p in NOT_SHIPPED_SOURCE_SETS + KMP_TEST_SOURCE_SETS)
+
+
+def _block_end(text: str, open_at: int) -> int:
+    """Index just past the brace that closes the one at open_at (end of text if unbalanced)."""
+    depth = 0
+    for i in range(open_at, len(text)):
+        depth += {"{": 1, "}": -1}.get(text[i], 0)
+        if depth == 0:
+            return i + 1
+    return len(text)
+
+
+def _blocks(text: str, name: str) -> list[str]:
+    """Bodies of every `name { … }` block."""
+    return [text[m.end():_block_end(text, m.end() - 1) - 1] for m in re.finditer(rf"\b{name}\s*\{{", text)]
+
+
+def _entries(body: str) -> list[tuple[str, str]]:
+    """(name, body) of each top-level entry of a Gradle container: `qa {`, `create("qa") {`, `getByName("qa") {`."""
+    found, at = [], 0
+    while (m := GRADLE_ENTRY.search(body, at)):
+        end = _block_end(body, m.end() - 1)
+        found.append((m.group(1) or m.group(2), body[m.end():end - 1]))
+        at = end
+    return found
+
+
+def _camel(*names: str) -> str:
+    return names[0] + "".join(n[:1].upper() + n[1:] for n in names[1:])
+
+
+def _flavour_combinations(android: str) -> list[str] | None:
+    """Every full flavour combination in flavorDimensions order; [""] without flavours; None when unreadable."""
+    flavours = [(name, DIMENSION.search(body)) for block in _blocks(android, "productFlavors") for name, body in _entries(block)]
+    if not flavours:
+        return None if re.search(r"\bproductFlavors\b", android) else [""]
+    dims = [d for line in re.findall(r"\bflavorDimensions\b[^\n]*", android) for d in re.findall(r"[\"'](\w+)[\"']", line)]
+    by_dim: dict[str, list[str]] = {d: [] for d in dims}
+    for name, dim in flavours:
+        key = dim.group(1) if dim else (dims[0] if len(dims) == 1 else None)
+        if key not in by_dim:
+            return None
+        by_dim[key].append(name)
+    if not all(by_dim.values()):
+        return None
+    combos = [""]
+    for d in dims:
+        combos = [_camel(c, f) if c else f for c in combos for f in by_dim[d]]
+    return combos
+
+
+def _android_not_shipped(text: str) -> set[str]:
+    """Source sets the module's own android { } block declares as never published."""
+    android = "\n".join(_blocks(text, "android"))
+    types = {}
+    for block in _blocks(android, "buildTypes"):
+        for name, body in _entries(block):
+            explicit = DEBUGGABLE.findall(body)
+            types[name] = explicit[-1] == "true" if explicit else bool(INIT_WITH_DEBUG.search(body))
+    debuggable = {t for t, d in types.items() if d}
+    excluded = set(debuggable)
+    combos = _flavour_combinations(android)
+    if combos is None:
+        return excluded
+    all_types = set(types) | set(DEFAULT_BUILD_TYPES)
+    variants = {t: {_camel(c, t) if c else t for c in combos} for t in all_types}
+    excluded |= {v for t in debuggable for v in variants[t]}
+    flavours = {f for block in _blocks(android, "productFlavors") for f, _ in _entries(block)}
+    shipped = flavours | set(combos) | all_types | {v for vs in variants.values() for v in vs}
+    tests = {_camel("test", v) for t in all_types for v in variants[t]}
+    return excluded | (tests - shipped)
+
+
+def _kmp_not_shipped(text: str) -> set[str]:
+    """<target>Test of each target declared in kotlin { }, and test intermediates that dependsOn(commonTest)."""
+    excluded = set()
+    for kotlin in _blocks(text, "kotlin"):
+        excluded |= {(m.group(2) or m.group(1)) + "Test" for m in KMP_TARGET.finditer(kotlin)}
+        for m in KMP_TEST_INTERMEDIATE.finditer(kotlin):
+            body = kotlin[m.end():_block_end(kotlin, m.end() - 1)]
+            if re.search(r"\bdependsOn\s*\(\s*commonTest\b", body):
+                excluded.add(m.group(1) or m.group(2))
+    return excluded
+
+
+def _declared_not_shipped(repo: Repo, module: str) -> set[str]:
+    """Extra not-shipped source sets read from the module's build file only; empty when there is none."""
+    prefix = f"{module}/" if module else ""
+    text = GRADLE_COMMENT.sub("", repo.text(f"{prefix}build.gradle.kts") or repo.text(f"{prefix}build.gradle"))
+    return _android_not_shipped(text) | _kmp_not_shipped(text)
 
 
 PLIST_TOKEN = re.compile(r"""
@@ -584,10 +706,15 @@ def _ios_test_only(index: dict[str, set[str]], rel: str) -> bool:
 
 
 def c_auth04(c: Ctx):
-    hits = []
+    hits, declared = [], {}
     for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
         window = c.repo.files[rel][max(0, n - 4):n]
-        if not _not_shipped(rel) and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
+        found = _source_set(rel)
+        if found and found[0] not in declared:
+            declared[found[0]] = _declared_not_shipped(c.repo, found[0])
+        if _not_shipped(rel) or (found and found[1] in declared[found[0]]):
+            continue
+        if not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
             hits.append((rel, n, line))
     swift = c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"})
     targets = _ios_targets(c.repo) if swift else {}
