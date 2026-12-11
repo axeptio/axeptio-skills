@@ -1194,7 +1194,9 @@ def _shipped_conditions(repo: Repo) -> frozenset[str] | None:
     """Swift compilation conditions in effect in any archive configuration of any shipping target of the repo's
     Xcode projects (a union: a condition set by one target counts). None when anything cannot be resolved."""
     projects = [rel for rel in repo.files if pathlib.PurePosixPath(rel).name == "project.pbxproj"]
-    if any(pathlib.PurePosixPath(r).name == "project.pbxproj" or SHARED_SCHEME.search(r) for r in repo.unread):
+    # An unread project, scheme or Package.swift (whose targets may compile the same file) leaves it unresolved.
+    unread = {"project.pbxproj", "Package.swift"}
+    if any(pathlib.PurePosixPath(r).name in unread or SHARED_SCHEME.search(r) for r in repo.unread):
         return None
     conditions: set[str] = set()
     shipping = 0

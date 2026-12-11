@@ -1982,6 +1982,10 @@ class SnippetTest(unittest.TestCase):
         files = {"Package.swift": 'let p = Package(name: "Kit", targets: [.target(name: "Kit", path: "App")])\n'}
         self.assertEqual(self.shipped(targets=[self.app("FOO")], files=files), "finding")
 
+    def test_auth04_ios_unread_package_swift_gets_no_extra_exemption(self):
+        big = 'let p = Package(name: "Kit", targets: [.target(name: "Kit", path: "App")])\n' + "// " + "x" * audit.MAX_BYTES
+        self.assertEqual(self.shipped(targets=[self.app("FOO")], files={"Package.swift": big}), "finding")
+
     def test_auth04_ios_without_xcode_project_conditions_are_unresolved(self):
         self.assertIsNone(audit._shipped_conditions(self.repo_of({"App/Env.swift": "let a = 1\n"})))
 
