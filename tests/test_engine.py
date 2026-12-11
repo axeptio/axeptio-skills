@@ -1329,7 +1329,7 @@ class SnippetTest(unittest.TestCase):
     def test_auth04_ios_unlisted_conditions_are_findings(self):
         for condition in ("#if DEBUG_MENU", "#if NODEBUG", "#if STAGING", "#if QA", "#if INTERNAL",
                           "#if canImport(UIKit)", "#if os(iOS)", "#if targetEnvironment(macCatalyst)",
-                          "#if DEBUG &&", "#if (DEBUG", "#if"):
+                          "#if DEBUG &&", "#if (DEBUG", "#if", "#if DEBUG)", "#if DEBUG FOO"):
             with self.subTest(condition=condition):
                 self.assertEqual(self.guarded(condition), "finding")
 
