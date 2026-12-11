@@ -1386,6 +1386,19 @@ class SnippetTest(unittest.TestCase):
         got = self.auth04_in(build, ("beta", "rc", "qa", "staging"))
         self.assertEqual(got, {"beta": "finding", "rc": "finding", "qa": "pass", "staging": "finding"})
 
+    def test_auth04_gradle_string_contents_are_not_read_as_code(self):
+        kts = ('android {\n    buildTypes {\n'
+               '        create("qa") { buildConfigField("String", "x", "\\"debuggable true\\"") }\n'
+               '        create("rc") { resValue("string", "note", "initWith debug") }\n'
+               '        create("beta") { resValue("string", "note", "isDebuggable = true") }\n    }\n}\n')
+        self.assertEqual(self.auth04_in(kts, ("qa", "rc", "beta")), {"qa": "finding", "rc": "finding", "beta": "finding"})
+        groovy = "android { buildTypes {\n    qa { buildConfigField 'String', 'x', '\"initWith debug\"' }\n} }\n"
+        self.assertEqual(self.auth04_in(groovy, ("qa",), build_file="app/build.gradle"), {"qa": "finding"})
+
+    def test_auth04_kmp_target_call_inside_a_string_is_not_a_target(self):
+        kmp = 'kotlin {\n    iosArm64()\n    val docs = """jvm()"""\n}\n'
+        self.assertEqual(self.auth04_in(kmp, ("jvmTest", "iosArm64Test")), {"jvmTest": "finding", "iosArm64Test": "pass"})
+
     def test_auth04_build_types_outside_the_module_file_stay_findings(self):
         qa = 'android { buildTypes { create("qa") { isDebuggable = true } } }\n'
         cases = {
