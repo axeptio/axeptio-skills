@@ -396,8 +396,9 @@ CONTAINER_CALLS = (
     "apply", "also", "run", "with", "let",  # scope functions: the receiver is not an entry name
 )
 GRADLE_ENTRY = re.compile(r"(?:\b(?:create|getByName|register|maybeCreate)\s*\(\s*[\"'](\w+)[\"']\s*\)|\b(\w+))\s*\{")
-DEBUGGABLE = re.compile(r"\b(?:isDebuggable|debuggable)\s*(?:=\s*|\(\s*|\s+)(true|false)\b")
-INIT_WITH_DEBUG = re.compile(r"\binitWith\s*\(?\s*(?:buildTypes\s*\.\s*)?(?:getByName\s*\(\s*[\"']debug[\"']\s*\)|debug\b)")
+DEBUGGABLE_WORD = re.compile(r"\b(?:isDebuggable|debuggable|setDebuggable|initWith)\b")
+DEBUGGABLE_STATEMENT = re.compile(r"(?:isDebuggable\s*=\s*|debuggable(?:\s*=\s*|\s+))(true|false)|(?:debuggable|setDebuggable)\s*\(\s*(true|false)\s*\)")
+INIT_WITH_DEBUG_STATEMENT = re.compile(r"initWith\s*(?:\(\s*(?:buildTypes\s*\.\s*)?(?:getByName\s*\(\s*[\"']debug[\"']\s*\)|debug)\s*\)|\s+(?:buildTypes\s*\.\s*)?debug)")
 FLAVOR_DIMENSIONS = re.compile(r"\bflavorDimensions\b[^\n]*")
 QUOTED_NAME = re.compile(r"[\"'](\w+)[\"']")
 DIMENSION = re.compile(r"\b(?:dimension|setDimension)\s*(?:=\s*|\(\s*|\s+)[\"'](\w+)[\"']")
@@ -538,6 +539,28 @@ def _top_level(g: GradleText, span: Span) -> list[Span]:
     return parts + [(at, end)]
 
 
+def _statements(g: GradleText, span: Span) -> list[Span]:
+    """Unconditional statements of a block body: split at newlines and `;` outside brackets, nested blocks left out."""
+    found = []
+    for s, e in _top_level(g, span):
+        start = i = s
+        while i < e:
+            if g.code[i] in "([":
+                i = g.close[i] + 1
+                continue
+            if g.code[i] in "\n;":
+                found.append((start, i))
+                start = i + 1
+            i += 1
+        found.append((start, e))
+    trimmed = []
+    for s, e in found:
+        text = g.code[s:e]
+        if text.strip():
+            trimmed.append((s + len(text) - len(text.lstrip()), s + len(text.rstrip())))
+    return trimmed
+
+
 def _entries(g: GradleText, span: Span) -> list[tuple[str, Span]] | None:
     """(name, body) of each entry of a Gradle container body; None when it holds anything else."""
     found, (at, end) = [], span
@@ -551,9 +574,21 @@ def _entries(g: GradleText, span: Span) -> list[tuple[str, Span]] | None:
     return found
 
 
+def _direct_blocks(g: GradleText, name: str, span: Span) -> list[tuple[int, Span]] | None:
+    """`name { }` blocks that are unconditional statements of span; None when one sits anywhere else in it."""
+    starts = {s for s, _ in _statements(g, span)}
+    blocks = _blocks(g, name, span)
+    return blocks if all(opener in starts for opener, _ in blocks) else None
+
+
 def _container(g: GradleText, androids: list[Span], name: str) -> list[tuple[str, Span]] | None:
-    """Entries of every `name { }` block in android { }; None when unreadable or when `name` is also used elsewhere."""
-    blocks = [b for span in androids for b in _blocks(g, name, span)]
+    """Entries of every `name { }` statement of android { }; None when unreadable or when `name` is used anywhere else."""
+    blocks = []
+    for span in androids:
+        direct = _direct_blocks(g, name, span)
+        if direct is None:
+            return None
+        blocks += direct
     for m in re.finditer(rf"\b{name}\b", g.code):
         if all(m.start() != opener and not body[0] <= m.start() < body[1] for opener, body in blocks):
             return None
@@ -566,13 +601,18 @@ def _container(g: GradleText, androids: list[Span], name: str) -> list[tuple[str
     return entries
 
 
-def _debuggable(g: GradleText, body: Span, value: bool, types: dict[str, bool]) -> bool:
-    """`value` after the block's own statements, in file order: isDebuggable/debuggable, or initWith(debug)."""
-    events = []
-    for s, e in _top_level(g, body):
-        events += [(m.start(), m.group(1) == "true") for m in DEBUGGABLE.finditer(g.code, s, e)]
-        events += [(m.start(), types.get("debug", True)) for m in g.finditer(INIT_WITH_DEBUG, s, e)]
-    return max(events)[1] if events else value
+def _debuggable(g: GradleText, body: Span, value: bool | None, types: dict[str, bool | None]) -> bool | None:
+    """`value` after the type's own statements in file order; None (unresolved) when debuggable or initWith
+    appears in any other form: conditional, computed, nested or inside another statement."""
+    recognised = {}
+    for s, e in _statements(g, body):
+        if (m := DEBUGGABLE_STATEMENT.fullmatch(g.names, s, e)):
+            recognised[s] = (m.group(1) or m.group(2)) == "true"
+        elif INIT_WITH_DEBUG_STATEMENT.fullmatch(g.names, s, e):
+            recognised[s] = types.get("debug", True)
+    for m in DEBUGGABLE_WORD.finditer(g.code, *body):
+        value = recognised.get(m.start())
+    return value
 
 
 def _camel(*names: str) -> str:
@@ -581,10 +621,10 @@ def _camel(*names: str) -> str:
 
 def _flavour_combinations(g: GradleText, androids: list[Span], flavours: list[tuple[str, Span]]) -> list[str] | None:
     """Every full flavour combination in flavorDimensions order; [""] without flavours; None when unresolved."""
-    if not flavours:
-        return [""]
     dims = [q.group(1) for span in androids for m in g.finditer(FLAVOR_DIMENSIONS, *span)
             for q in g.finditer(QUOTED_NAME, m.start(), m.end())]
+    if not flavours:
+        return None if dims else [""]
     by_dim: dict[str, list[str]] = {d: [] for d in dims}
     for name, body in flavours:
         found = [m.group(1) for s, e in _top_level(g, body) for m in g.finditer(DIMENSION, s, e)]
@@ -602,11 +642,14 @@ def _flavour_combinations(g: GradleText, androids: list[Span], flavours: list[tu
 
 def _android_not_shipped(g: GradleText) -> set[str]:
     """Source sets the module's own android { } block declares as never published; empty when anything is unresolved."""
-    androids = [body for _, body in _blocks(g, "android", (0, len(g.code)))]
+    blocks = _direct_blocks(g, "android", (0, len(g.code)))
+    if blocks is None:
+        return set()
+    androids = [body for _, body in blocks]
     declared, flavours = _container(g, androids, "buildTypes"), _container(g, androids, "productFlavors")
     if declared is None or flavours is None:
         return set()
-    types: dict[str, bool] = {}
+    types: dict[str, bool | None] = {}
     for name, body in declared:
         types[name] = _debuggable(g, body, types.get(name, name == "debug"), types)
     combos = _flavour_combinations(g, androids, flavours)

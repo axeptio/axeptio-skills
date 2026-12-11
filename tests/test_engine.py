@@ -1462,6 +1462,8 @@ class SnippetTest(unittest.TestCase):
             with self.subTest(other=other):
                 build = f'android {{ buildTypes {{\n    create("qa") {{ isDebuggable = true }}\n    {other}\n}} }}\n'
                 self.assertEqual(self.auth04_in(build, ("qa",)), {"qa": "finding"})
+        no_dimensions = "android {\n    productFlavors { all { minifyEnabled true } }\n    buildTypes { qa { debuggable true } }\n}\n"
+        self.assertEqual(self.auth04_in(no_dimensions, ("qa",), build_file="app/build.gradle"), {"qa": "finding"})
         stray = ('android {\n    buildTypes { create("qa") { isDebuggable = true } }\n'
                  '    buildTypes.getByName("qa").isDebuggable = false\n}\n')
         self.assertEqual(self.auth04_in(stray, ("qa",)), {"qa": "finding"})
@@ -1473,6 +1475,34 @@ class SnippetTest(unittest.TestCase):
         build = 'android { buildTypes {\n    create("qa") {\n        if (ci) { isDebuggable = true }\n    }\n} }\n'
         self.assertEqual(self.auth04_in(build, ("qa",)), {"qa": "finding"})
 
+    def test_auth04_conditional_or_computed_debuggable_leaves_the_type_unresolved(self):
+        cases = {
+            "no-brace if": ('create("qa") { if (ci) isDebuggable = true }', "finding"),
+            "computed value after initWith": ('create("qa") {\n        initWith(getByName("debug"))\n        isDebuggable = ci\n    }', "finding"),
+            "elvis": ('create("qa") { isDebuggable = ci ?: true }', "finding"),
+            "true then nested false": ('create("qa") {\n        isDebuggable = true\n        if (ci) { isDebuggable = false }\n    }', "finding"),
+            "nested false then true": ('create("qa") {\n        if (ci) { isDebuggable = false }\n        isDebuggable = true\n    }', "pass"),
+        }
+        for name, (types, want) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.auth04_in(f"android {{ buildTypes {{\n    {types}\n}} }}\n", ("qa",)), {"qa": want})
+        groovy = "android { buildTypes {\n    qa { debuggable ci ? true : false }\n} }\n"
+        self.assertEqual(self.auth04_in(groovy, ("qa",), build_file="app/build.gradle"), {"qa": "finding"})
+
+    def test_auth04_containers_count_only_as_direct_statements_of_android(self):
+        qa = 'buildTypes { create("qa") { isDebuggable = true } }'
+        for name, build in {
+            "inside an if block": f"android {{\n    if (ci) {{ {qa} }}\n}}\n",
+            "after a no-brace if": f"android {{\n    if (ci) {qa}\n}}\n",
+            "android inside an if block": f"if (ci) {{\n    android {{ {qa} }}\n}}\n",
+        }.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.auth04_in(build, ("qa",)), {"qa": "finding"})
+
+    def test_auth04_declared_dimension_without_flavours_excludes_nothing(self):
+        build = 'android {\n    flavorDimensions "tier"\n    buildTypes { qa { debuggable true } }\n}\n'
+        self.assertEqual(self.auth04_in(build, ("qa",), build_file="app/build.gradle"), {"qa": "finding"})
+
     def test_auth04_build_type_settings_apply_in_file_order(self):
         cases = {
             "initWith copies a non-debuggable debug": (
@@ -1481,6 +1511,7 @@ class SnippetTest(unittest.TestCase):
             "later block without the property keeps true": ('create("qa") { isDebuggable = true }\n    getByName("qa") { }', "pass"),
             "initWith copies a declared debug that keeps its default": (
                 'getByName("debug") { isMinifyEnabled = false }\n    create("qa") { initWith(getByName("debug")) }', "pass"),
+            "initWith over several lines": ('create("qa") {\n        initWith(\n            getByName("debug")\n        )\n    }', "pass"),
             "initWith after false": ('create("qa") {\n        isDebuggable = false\n        initWith(getByName("debug"))\n    }', "pass"),
         }
         for name, (types, want) in cases.items():
