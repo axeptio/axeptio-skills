@@ -15,6 +15,7 @@ import fnmatch
 import hashlib
 import json
 import pathlib
+import posixpath
 import re
 import subprocess
 import sys
@@ -24,7 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 2, "AND-02": 2}
+REVISION: dict[str, int] = {"AUTH-04": 3, "AND-02": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -358,14 +359,240 @@ def _not_shipped(rel: str) -> bool:
     return any(fnmatch.fnmatchcase(source_set, p) for p in NOT_SHIPPED_SOURCE_SETS)
 
 
+PLIST_TOKEN = re.compile(r"""
+    (?P<skip>\s+ | //[^\n]* | /\*.*?\*/)
+  | "(?P<string>(?:[^"\\]|\\.)*)"
+  | (?P<word>(?:[^\s"=;,(){}/] | /(?![/*]))+)
+  | (?P<punct>[=;,(){}])
+""", re.S | re.X)
+EOF_TOKEN = ("eof", None)
+
+
+def _plist_tokens(text):
+    pos = 0
+    while pos < len(text):
+        m = PLIST_TOKEN.match(text, pos)
+        if not m:
+            raise ValueError(f"unexpected character at {pos}")
+        pos = m.end()
+        if m.lastgroup != "skip":
+            yield m.lastgroup, m.group(m.lastgroup)
+
+
+class _PlistParser:
+    def __init__(self, text):
+        self._toks = list(_plist_tokens(text))
+        self._i = 0
+
+    def parse(self):
+        root = self._value()
+        if (tok := self._next()) != EOF_TOKEN:
+            raise ValueError(f"trailing {tok}")
+        return root
+
+    def _peek(self):
+        return self._toks[self._i] if self._i < len(self._toks) else EOF_TOKEN
+
+    def _next(self):
+        tok = self._peek()
+        self._i += tok != EOF_TOKEN
+        return tok
+
+    def _expect(self, punct):
+        if (tok := self._next()) != ("punct", punct):
+            raise ValueError(f"expected {punct}, got {tok}")
+
+    def _value(self):
+        match self._next():
+            case ("string" | "word", v):
+                return v
+            case ("punct", "{"):
+                return self._dict()
+            case ("punct", "("):
+                return self._array()
+            case tok:
+                raise ValueError(f"unexpected {tok}")
+
+    def _dict(self):
+        d = {}
+        while True:
+            match self._next():
+                case ("punct", "}"):
+                    return d
+                case ("string" | "word", key):
+                    self._expect("=")
+                    d[key] = self._value()
+                    self._expect(";")
+                case tok:
+                    raise ValueError(f"expected key or }}, got {tok}")
+
+    def _array(self):
+        items = []
+        while self._peek() != ("punct", ")"):
+            items.append(self._value())
+            match self._next():
+                case ("punct", ","):
+                    pass
+                case ("punct", ")"):
+                    return items
+                case tok:
+                    raise ValueError(f"expected , or ), got {tok}")
+        self._next()
+        return items
+
+
+def _plist(text: str):
+    """Parse an old-style (OpenStep) property list such as project.pbxproj; ValueError when malformed."""
+    return _PlistParser(text).parse()
+
+
+TEST_PRODUCT_TYPES = {"com.apple.product-type.bundle.unit-test", "com.apple.product-type.bundle.ui-testing"}
+PBX_GROUPS = {"PBXGroup", "PBXVariantGroup"}
+
+
+def _xcode_targets(project: str, text: str) -> dict[str, set[str]]:
+    """Repo path of each file (or Xcode 16 synchronized folder) a target compiles, to the kinds of those targets:
+    "test" (unit or UI test bundle), "ship" (any other product) or "unknown" (folder with membership exceptions,
+    or the project's whole folder when the project cannot be parsed)."""
+    root = pathlib.PurePosixPath(project).parent.parent  # the folder holding App.xcodeproj
+    try:
+        objects = {k: o for k, o in _plist(text)["objects"].items() if isinstance(o, dict)}
+    except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return {posixpath.normpath(root.as_posix()): {"unknown"}}  # unreadable: its whole folder stays a finding
+    parent = {child: gid for gid, o in objects.items() if o.get("isa") in PBX_GROUPS for child in o.get("children", [])}
+
+    main = next((o.get("mainGroup") for o in objects.values() if o.get("isa") == "PBXProject"), None)
+
+    def path(oid):
+        parts = []
+        for _ in objects:  # bounded: a malformed group cycle stays unresolved
+            o = objects.get(oid)
+            if o is None:
+                return None  # dangling, or orphaned: no group leads to the main group
+            if "path" in o:
+                parts.append(o["path"])
+            if o.get("sourceTree") == "SOURCE_ROOT":
+                break
+            if o.get("sourceTree") != "<group>":
+                return None  # SDK, build products or absolute: not a repo file
+            if oid == main:
+                break
+            oid = parent.get(oid)
+        else:
+            return None
+        return posixpath.normpath(root.joinpath(*reversed(parts)).as_posix())
+
+    found: dict[str, set[str]] = {}
+
+    def add(oid, kind):
+        if (p := path(oid)) is not None:
+            found.setdefault(p, set()).add(kind)
+
+    for t in objects.values():
+        if t.get("isa") != "PBXNativeTarget":
+            continue
+        kind = "test" if t.get("productType") in TEST_PRODUCT_TYPES else "ship"
+        for phase in t.get("buildPhases", []):
+            if objects.get(phase, {}).get("isa") == "PBXSourcesBuildPhase":
+                for build_file in objects[phase].get("files", []):
+                    add(objects.get(build_file, {}).get("fileRef"), kind)
+        for group in t.get("fileSystemSynchronizedGroups", []):
+            add(group, "unknown" if objects.get(group, {}).get("exceptions") else kind)
+    return found
+
+
+SPM_TARGET = re.compile(r"\.(testTarget|target|executableTarget|macro|plugin)\s*\(")
+SPM_ARG = re.compile(r"\b(name|path)\s*:\s*")
+SWIFT_NOISE = re.compile(r'//[^\n]*|/\*|#+"|"""|"(?:\\.|[^"\\\n])*"?')
+
+
+def _swift_mask(text: str) -> str | None:
+    """text with comments and string contents blanked, same length; None for a literal the audit does not read
+    (unterminated, raw, multi-line or interpolated)."""
+    out, pos = [], 0
+    while m := SWIFT_NOISE.search(text, pos):
+        tok, end = m.group(0), m.end()
+        if tok == "/*":
+            level = 1
+            while level:  # Swift block comments nest
+                if end >= len(text):
+                    return None
+                step = text[end:end + 2]
+                level += {"/*": 1, "*/": -1}.get(step, 0)
+                end += 2 if step in ("/*", "*/") else 1
+            body = re.sub(r"[^\n]", " ", text[m.start():end])
+        elif tok.startswith("//"):
+            body = " " * len(tok)
+        elif tok[0] == "#" or tok == '"""' or len(tok) < 2 or tok[-1] != '"' or "\\(" in tok:
+            return None
+        else:
+            body = '"' + " " * (len(tok) - 2) + '"'
+        out += [text[pos:m.start()], body]
+        pos = end
+    return "".join(out) + text[pos:]
+
+
+def _spm_args(masked: str, text: str, start: int, close: int) -> dict[str, str] | None:
+    """name and path of the declaration whose arguments span masked[start:close]; None when one is not a literal."""
+    named = {}
+    for m in SPM_ARG.finditer(masked, start, close):
+        before = masked[start:m.start()]
+        if sum(map(before.count, "([{")) != sum(map(before.count, ")]}")):
+            continue  # nested, e.g. .product(name:) in dependencies
+        lit = re.compile(r'"( *)"\s*(?:,|$)').match(masked, m.end(), close)
+        if not lit:
+            return None
+        named[m.group(1)] = text[lit.start(1):lit.end(1)]
+    return named
+
+
+def _spm_targets(package: str, text: str) -> dict[str, set[str]]:
+    """Repo folder of each Package.swift target to its kind: "test" for .testTarget, else "ship";
+    the whole package folder is "unknown" when a declaration cannot be read."""
+    root, found, pos = pathlib.PurePosixPath(package).parent, {}, 0
+    unknown = {posixpath.normpath(root.as_posix()): {"unknown"}}
+    masked = _swift_mask(text)
+    if masked is None or any(masked.count(o) != masked.count(c) for o, c in ("()", "[]", "{}")):
+        return unknown  # unreadable literal or unbalanced delimiters: declarations cannot be delimited
+    while m := SPM_TARGET.search(masked, pos):
+        _, pos = _args(masked, m.end() - 1)  # resume after the declaration: nested .target(name:) are dependencies
+        named = _spm_args(masked, text, m.end(), pos - 1)
+        if named is None:
+            return unknown
+        if "name" not in named:
+            continue
+        test = m.group(1) == "testTarget"
+        folder = named.get("path", f"{'Tests' if test else 'Sources'}/{named['name']}")
+        found.setdefault(posixpath.normpath(root.joinpath(folder).as_posix()), set()).add("test" if test else "ship")
+    return found
+
+
+def _ios_targets(repo: Repo) -> dict[str, set[str]]:
+    index: dict[str, set[str]] = {}
+    for rel in repo.files:
+        name = pathlib.PurePosixPath(rel).name
+        resolve = {"project.pbxproj": _xcode_targets, "Package.swift": _spm_targets}.get(name)
+        for p, kinds in (resolve(rel, repo.text(rel)) if resolve else {}).items():
+            index.setdefault(p, set()).update(kinds)
+    return index
+
+
+def _ios_test_only(index: dict[str, set[str]], rel: str) -> bool:
+    """Only test targets compile rel. Unresolved membership is not test-only, so it stays a finding."""
+    p = pathlib.PurePosixPath(rel)
+    return set().union(*(index.get(a.as_posix(), set()) for a in (p, *p.parents))) == {"test"}
+
+
 def c_auth04(c: Ctx):
     hits = []
     for rel, n, line in c.repo.grep(r"AxeptioEnvironment\.Staging|staging-api\.axeptio\.tech", {".kt", ".java"}):
         window = c.repo.files[rel][max(0, n - 4):n]
         if not _not_shipped(rel) and not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
             hits.append((rel, n, line))
-    for rel, n, line in c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"}):
-        if not _ios_debug_guarded(c.repo.files[rel], n - 1):
+    swift = c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"})
+    targets = _ios_targets(c.repo) if swift else {}
+    for rel, n, line in swift:
+        if not _ios_debug_guarded(c.repo.files[rel], n - 1) and not _ios_test_only(targets, rel):
             hits.append((rel, n, line))
     c.emit("AUTH-04", "finding" if hits else "pass", hits)
 
