@@ -1333,6 +1333,11 @@ class SnippetTest(unittest.TestCase):
             with self.subTest(condition=condition):
                 self.assertEqual(self.guarded(condition), "finding")
 
+    def test_auth04_ios_fires_when_condition_nesting_exhausts_the_stack(self):
+        for condition in ("#if " + "(" * 5000 + "DEBUG" + ")" * 5000, "#if " + "!" * 5000 + "DEBUG"):
+            with self.subTest(condition=condition[:12]):
+                self.assertEqual(self.guarded(condition), "finding")
+
     def test_auth04_ios_and_or_combinations(self):
         for condition, expected in (("#if DEBUG && FOO", "pass"), ("#if FOO && DEBUG", "pass"),
                                     ("#if DEBUG || STAGING", "finding"), ("#if STAGING || DEBUG", "finding"),

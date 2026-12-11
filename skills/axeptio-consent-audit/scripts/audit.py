@@ -391,7 +391,7 @@ def _not_shipped_condition(text: str) -> bool:
 
     try:
         result = disjunction()
-    except ValueError:
+    except (ValueError, RecursionError):  # unparsable or too deep: not proven never-shipped
         return False
     return result and i == len(tokens)
 
