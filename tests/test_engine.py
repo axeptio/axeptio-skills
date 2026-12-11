@@ -1299,6 +1299,12 @@ class SnippetTest(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     audit._plist(text)
 
+    def test_auth04_fires_when_pbxproj_nesting_exhausts_the_stack(self):
+        rel = "AppTests/StagingTests.swift"
+        nested = "(" * 5000 + ")" * 5000
+        self.assertEqual(self.ios_auth04(rel, {"App.xcodeproj/project.pbxproj": "{ objects = " + nested + "; }"}),
+                         f"finding:{rel}")
+
     def test_auth04_revision_is_bumped(self):
         self.assertEqual(audit.REVISION.get("AUTH-04"), 3)
 

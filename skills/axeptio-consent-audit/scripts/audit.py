@@ -457,7 +457,7 @@ def _xcode_targets(project: str, text: str) -> dict[str, set[str]]:
     root = pathlib.PurePosixPath(project).parent.parent  # the folder holding App.xcodeproj
     try:
         objects = {k: o for k, o in _plist(text)["objects"].items() if isinstance(o, dict)}
-    except (ValueError, IndexError, KeyError, TypeError, AttributeError):
+    except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
         return {posixpath.normpath(root.as_posix()): {"unknown"}}  # unreadable: its whole folder stays a finding
     parent = {child: gid for gid, o in objects.items() if o.get("isa") in PBX_GROUPS for child in o.get("children", [])}
 
