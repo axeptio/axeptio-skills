@@ -1099,16 +1099,14 @@ class _Unresolved(Exception):
 SWIFT_CONDITIONS = "SWIFT_ACTIVE_COMPILATION_CONDITIONS"
 SWIFT_FLAGS = "OTHER_SWIFT_FLAGS"  # -D defines a condition too
 INHERITED = {"$(inherited)", "${inherited}"}
-SHARED_SCHEME = re.compile(r"(?:^|/)xcshareddata/xcschemes/[^/]+\.xcscheme$")
 XCCONFIG_ASSIGN = re.compile(r"([A-Za-z_]\w*(?:\[[^\]]*\])*)\s*=(.*)")
 
 
 def _archive_configurations(repo: Repo) -> set[str]:
-    """buildConfiguration of the ArchiveAction of every shared scheme; Release when the repo shares none."""
+    """buildConfiguration of the ArchiveAction of every scheme the repo tracks, shared (xcshareddata) or user
+    (xcuserdata): any of them may archive the build that ships. Release when the repo tracks none."""
     names = set()
     for rel, text in repo.schemes.items():
-        if not SHARED_SCHEME.search(rel):
-            continue
         if "<!DOCTYPE" in text:  # Xcode never writes one: no entity expansion
             raise _Unresolved(rel)
         root = ET.fromstring(text)
@@ -1196,7 +1194,7 @@ def _shipped_conditions(repo: Repo) -> frozenset[str] | None:
     projects = [rel for rel in repo.files if pathlib.PurePosixPath(rel).name == "project.pbxproj"]
     # An unread project, scheme or Package.swift (whose targets may compile the same file) leaves it unresolved.
     unread = {"project.pbxproj", "Package.swift"}
-    if any(pathlib.PurePosixPath(r).name in unread or SHARED_SCHEME.search(r) for r in repo.unread):
+    if any(pathlib.PurePosixPath(r).name in unread or r.endswith(XCODE_SCHEME) for r in repo.unread):
         return None
     conditions: set[str] = set()
     shipping = 0

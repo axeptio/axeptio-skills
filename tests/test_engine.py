@@ -1761,8 +1761,7 @@ class SnippetTest(unittest.TestCase):
     def test_auth04_ios_without_shared_scheme_falls_back_to_release(self):
         project = {"Debug": {}, "Release": {}, "AppStore": {}}
         targets = [("App", self.APP, {"Debug": {}, "Release": {self.COND: "STAGING"}, "AppStore": {}})]
-        user_scheme = {"App.xcodeproj/xcuserdata/me.xcuserdatad/xcschemes/App.xcscheme": self.scheme("AppStore")}
-        self.assertEqual(self.shipped(targets=targets, project=project, files=user_scheme), "finding")
+        self.assertEqual(self.shipped(targets=targets, project=project), "finding")
         no_release = [("App", self.APP, {"Debug": {self.COND: "STAGING"}, "AppStore": {}})]
         self.assertEqual(self.shipped(targets=no_release, project={"Debug": {}, "AppStore": {}}), "finding")
 
@@ -1771,6 +1770,32 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual(self.shipped(targets=[self.app("FOO")], files=files), "finding")  # target lacks AppStore
         target = [("App", self.APP, {"Release": {}, "AppStore": {}})]
         self.assertEqual(self.shipped(targets=target, project={"Release": {}}, files=files), "finding")  # project lacks it
+
+    USER_SCHEMES = "App.xcodeproj/xcuserdata/dev.xcuserdatad/xcschemes/"
+
+    def test_auth04_ios_user_scheme_archive_configuration_counts(self):
+        targets = [("App", self.APP, {"Debug": {}, "Release": {}, "Staging": {self.COND: "STAGING"}})]
+        project = {"Debug": {}, "Release": {}, "Staging": {}}
+        for user_dir in (self.USER_SCHEMES, "App.xcworkspace/xcuserdata/dev.xcuserdatad/xcschemes/"):
+            user = {user_dir + "App.xcscheme": self.scheme("Staging")}
+            with self.subTest(user_dir=user_dir):
+                self.assertEqual(self.shipped(targets=targets, project=project, files=user), "finding")
+                shared = {self.SCHEMES + "App.xcscheme": self.scheme("Release")}
+                self.assertEqual(self.shipped(targets=targets, project=project, files={**user, **shared}), "finding")
+
+    def test_auth04_ios_user_scheme_archiving_release_changes_nothing(self):
+        user = {self.USER_SCHEMES + "App.xcscheme": self.scheme("Release")}
+        self.assertEqual(self.shipped(targets=[self.app("FOO")], files=user), "pass")
+        self.assertEqual(self.shipped(targets=[self.app("STAGING")], files=user), "finding")
+
+    def test_auth04_ios_unreadable_user_scheme_is_a_finding(self):
+        for text in ("not xml", self.scheme(None)):
+            with self.subTest(text=text):
+                self.assertEqual(self.shipped(targets=[self.app("FOO")], files={self.USER_SCHEMES + "App.xcscheme": text}),
+                                 "finding")
+        big = "<!-- " + "x" * audit.MAX_BYTES + " -->\n"
+        self.assertEqual(self.shipped(targets=[self.app("FOO")], files={self.USER_SCHEMES + "Big.xcscheme": big}),
+                         "finding")
 
     def test_auth04_ios_every_shared_scheme_archive_configuration_counts(self):
         targets = [("App", self.APP, {"Debug": {}, "Release": {}, "Beta": {self.COND: "STAGING"}})]
