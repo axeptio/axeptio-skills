@@ -19,16 +19,18 @@ import posixpath
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 
 HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 5, "AND-02": 2}
+REVISION: dict[str, int] = {"AUTH-04": 6, "AND-02": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
+XCODE_SCHEME = ".xcscheme"  # kept apart in Repo.schemes: read for AUTH-04's shipped configuration only
 SKIP_DIRS = {".git", "build", ".gradle", "Pods", "node_modules", ".build", "DerivedData", ".idea"}
 MAX_BYTES = 1_000_000
 
@@ -78,16 +80,26 @@ class Repo:
     def __init__(self, root: pathlib.Path):
         self.root = root
         self.files: dict[str, list[str]] = {}
+        self.schemes: dict[str, str] = {}  # Xcode schemes, out of every grep
+        self.unread: set[str] = set()  # candidate files left out: too large or unreadable
         for p in listed_files(root):
             rel = p.relative_to(root)
             if any(part in SKIP_DIRS for part in rel.parts) or not p.is_file():
                 continue
-            if p.suffix not in SOURCE | BUILD or p.stat().st_size > MAX_BYTES:
+            if p.suffix not in SOURCE | BUILD and p.suffix != XCODE_SCHEME:
+                continue
+            if p.stat().st_size > MAX_BYTES:
+                self.unread.add(rel.as_posix())
                 continue
             try:
-                self.files[rel.as_posix()] = p.read_text(errors="replace").splitlines()
+                text = p.read_text(errors="replace")
             except OSError:
+                self.unread.add(rel.as_posix())
                 continue
+            if p.suffix == XCODE_SCHEME:
+                self.schemes[rel.as_posix()] = text
+            else:
+                self.files[rel.as_posix()] = text.splitlines()
 
     def grep(self, pattern, exts=None, files=None):
         rx = re.compile(pattern) if isinstance(pattern, str) else pattern
@@ -336,13 +348,17 @@ NOT_SHIPPED_CONDITIONS = (
 )
 
 SWIFT_DIRECTIVE = re.compile(r"^\s*#(if|elseif|else|endif)\b(.*)")
+SWIFT_IDENTIFIER = re.compile(r"[A-Za-z_]\w*")
+SWIFT_BOOLEANS = {"true", "false"}  # literals, not compilation conditions
 SWIFT_CONDITION_TOKEN = re.compile(r"\s*(&&|\|\||!|\(|\)|[A-Za-z_]\w*(?:\s*\([^()]*\))?)")
 
 
-def _not_shipped_condition(text: str) -> bool:
+def _not_shipped_condition(text: str, shipped: frozenset[str] | None = None) -> bool:
     """The Swift #if condition is false in every shipped build: a listed term, an && with one, an || of only them.
 
-    Anything else, negations and unparsable text included, is not proven never-shipped, so it stays a finding.
+    A term is never shipped when it is in NOT_SHIPPED_CONDITIONS or, when shipped (the custom conditions in effect
+    in the shipped configuration) is known, a bare custom condition absent from it. Anything else, negations and
+    unparsable text included, is not proven never-shipped, so it stays a finding.
     """
     text = re.sub(r"/\*.*?\*/|//.*", "", text).strip()
     tokens, pos = [], 0
@@ -387,7 +403,10 @@ def _not_shipped_condition(text: str) -> bool:
                 raise ValueError("unbalanced parenthesis")
             i += 1
             return result
-        return token in NOT_SHIPPED_CONDITIONS
+        if token in NOT_SHIPPED_CONDITIONS:
+            return True
+        return (shipped is not None and token not in shipped and token not in SWIFT_BOOLEANS
+                and SWIFT_IDENTIFIER.fullmatch(token) is not None)
 
     try:
         result = disjunction()
@@ -464,13 +483,13 @@ def _swift_lex_line(line: str, ctx: list[tuple[str, int]]) -> None:
         raise ValueError("block comment after a bare / left open: maybe inside a regex literal")
 
 
-def _ios_not_shipped_guarded(lines, idx) -> bool:
+def _ios_not_shipped_guarded(lines, idx, shipped: frozenset[str] | None = None) -> bool:
     """Line idx sits in an #if branch whose condition is never true in a shipped build, at any nesting depth.
 
     One stack entry per open #if: whether its current branch is never shipped. An #elseif branch is never shipped
     when its own condition is (it is an && with the negated earlier ones); an #else branch never is. A directive
     counts only at the start of a line outside any block comment or multi-line string; when the lexer cannot tell
-    (a single-line string left open), nothing is exempt.
+    (a single-line string left open), nothing is exempt. shipped: see _not_shipped_condition.
     """
     stack: list[bool] = []
     ctx: list[tuple[str, int]] = []
@@ -484,9 +503,9 @@ def _ios_not_shipped_guarded(lines, idx) -> bool:
             continue
         keyword, condition = m.groups()
         if keyword == "if":
-            stack.append(_not_shipped_condition(condition))
+            stack.append(_not_shipped_condition(condition, shipped))
         elif stack and keyword == "elseif":
-            stack[-1] = _not_shipped_condition(condition)
+            stack[-1] = _not_shipped_condition(condition, shipped)
         elif stack and keyword == "else":
             stack[-1] = False
         elif stack and keyword == "endif":
@@ -938,6 +957,28 @@ def _xcode_targets(project: str, text: str) -> dict[str, set[str]]:
         objects = {k: o for k, o in _plist(text)["objects"].items() if isinstance(o, dict)}
     except (ValueError, RecursionError, KeyError, TypeError, AttributeError):
         return {posixpath.normpath(root.as_posix()): {"unknown"}}  # unreadable: its whole folder stays a finding
+    path = _pbx_paths(root, objects)
+    found: dict[str, set[str]] = {}
+
+    def add(oid, kind):
+        if (p := path(oid)) is not None:
+            found.setdefault(p, set()).add(kind)
+
+    for t in objects.values():
+        if t.get("isa") != "PBXNativeTarget":
+            continue
+        kind = "test" if t.get("productType") in TEST_PRODUCT_TYPES else "ship"
+        for phase in t.get("buildPhases", []):
+            if objects.get(phase, {}).get("isa") == "PBXSourcesBuildPhase":
+                for build_file in objects[phase].get("files", []):
+                    add(objects.get(build_file, {}).get("fileRef"), kind)
+        for group in t.get("fileSystemSynchronizedGroups", []):
+            add(group, "unknown" if objects.get(group, {}).get("exceptions") else kind)
+    return found
+
+
+def _pbx_paths(root: pathlib.PurePosixPath, objects: dict):
+    """Resolver from a project object id to its repo path, None when it is not a repo file; root holds App.xcodeproj."""
     parent = {child: gid for gid, o in objects.items() if o.get("isa") in PBX_GROUPS for child in o.get("children", [])}
 
     main = next((o.get("mainGroup") for o in objects.values() if o.get("isa") == "PBXProject"), None)
@@ -961,23 +1002,7 @@ def _xcode_targets(project: str, text: str) -> dict[str, set[str]]:
             return None
         return posixpath.normpath(root.joinpath(*reversed(parts)).as_posix())
 
-    found: dict[str, set[str]] = {}
-
-    def add(oid, kind):
-        if (p := path(oid)) is not None:
-            found.setdefault(p, set()).add(kind)
-
-    for t in objects.values():
-        if t.get("isa") != "PBXNativeTarget":
-            continue
-        kind = "test" if t.get("productType") in TEST_PRODUCT_TYPES else "ship"
-        for phase in t.get("buildPhases", []):
-            if objects.get(phase, {}).get("isa") == "PBXSourcesBuildPhase":
-                for build_file in objects[phase].get("files", []):
-                    add(objects.get(build_file, {}).get("fileRef"), kind)
-        for group in t.get("fileSystemSynchronizedGroups", []):
-            add(group, "unknown" if objects.get(group, {}).get("exceptions") else kind)
-    return found
+    return path
 
 
 SPM_TARGET = re.compile(r"\.(testTarget|target|executableTarget|macro|plugin)\s*\(")
@@ -1046,20 +1071,152 @@ def _spm_targets(package: str, text: str) -> dict[str, set[str]]:
     return found
 
 
-def _ios_targets(repo: Repo) -> dict[str, set[str]]:
+def _ios_index(repo: Repo, name: str, resolve) -> dict[str, set[str]]:
+    """Target membership of every project.pbxproj (_xcode_targets) or Package.swift (_spm_targets) of the repo."""
     index: dict[str, set[str]] = {}
     for rel in repo.files:
-        name = pathlib.PurePosixPath(rel).name
-        resolve = {"project.pbxproj": _xcode_targets, "Package.swift": _spm_targets}.get(name)
-        for p, kinds in (resolve(rel, repo.text(rel)) if resolve else {}).items():
-            index.setdefault(p, set()).update(kinds)
+        if pathlib.PurePosixPath(rel).name == name:
+            for p, kinds in resolve(rel, repo.text(rel)).items():
+                index.setdefault(p, set()).update(kinds)
     return index
+
+
+def _membership(index: dict[str, set[str]], rel: str) -> set[str]:
+    """Kinds of the targets compiling rel: entries for rel itself or any folder holding it."""
+    p = pathlib.PurePosixPath(rel)
+    return set().union(*(index.get(a.as_posix(), set()) for a in (p, *p.parents)))
 
 
 def _ios_test_only(index: dict[str, set[str]], rel: str) -> bool:
     """Only test targets compile rel. Unresolved membership is not test-only, so it stays a finding."""
-    p = pathlib.PurePosixPath(rel)
-    return set().union(*(index.get(a.as_posix(), set()) for a in (p, *p.parents))) == {"test"}
+    return _membership(index, rel) == {"test"}
+
+
+class _Unresolved(Exception):
+    """A build setting the audit cannot resolve: the shipped configuration then exempts nothing extra."""
+
+
+SWIFT_CONDITIONS = "SWIFT_ACTIVE_COMPILATION_CONDITIONS"
+SWIFT_FLAGS = "OTHER_SWIFT_FLAGS"  # -D defines a condition too
+INHERITED = {"$(inherited)", "${inherited}"}
+SHARED_SCHEME = re.compile(r"(?:^|/)xcshareddata/xcschemes/[^/]+\.xcscheme$")
+XCCONFIG_ASSIGN = re.compile(r"([A-Za-z_]\w*(?:\[[^\]]*\])*)\s*=(.*)")
+
+
+def _archive_configurations(repo: Repo) -> set[str]:
+    """buildConfiguration of the ArchiveAction of every shared scheme; Release when the repo shares none."""
+    names = set()
+    for rel, text in repo.schemes.items():
+        if not SHARED_SCHEME.search(rel):
+            continue
+        if "<!DOCTYPE" in text:  # Xcode never writes one: no entity expansion
+            raise _Unresolved(rel)
+        root = ET.fromstring(text)
+        archive = root.find("ArchiveAction") if root.tag == "Scheme" else None
+        name = archive.get("buildConfiguration") if archive is not None else None
+        if not name:
+            raise _Unresolved(rel)
+        names.add(name)
+    return names or {"Release"}
+
+
+def _setting_tokens(value) -> list[str]:
+    """Whitespace-separated tokens of a string or array setting; AttributeError on any other shape."""
+    return [token for item in (value if isinstance(value, list) else [value]) for token in item.split()]
+
+
+def _conditions_level(settings: dict) -> list[str] | None:
+    """SWIFT_ACTIVE_COMPILATION_CONDITIONS tokens one level (build settings or xcconfig) sets, None when unset.
+
+    Unresolved: a conditional assignment (KEY[sdk=…]), a token that is neither a condition name nor $(inherited),
+    or OTHER_SWIFT_FLAGS that may define a condition (-D, or a variable that may expand to one)."""
+    if any(key.startswith((SWIFT_CONDITIONS + "[", SWIFT_FLAGS + "[")) for key in settings):
+        raise _Unresolved("conditional setting")
+    for token in _setting_tokens(settings.get(SWIFT_FLAGS, [])):
+        if token.strip("\\\"'").startswith("-D") or ("$" in token and token not in INHERITED):
+            raise _Unresolved(token)
+    if SWIFT_CONDITIONS not in settings:
+        return None
+    tokens = _setting_tokens(settings[SWIFT_CONDITIONS])
+    if any(t not in INHERITED and not SWIFT_IDENTIFIER.fullmatch(t) for t in tokens):
+        raise _Unresolved(tokens)
+    return tokens
+
+
+def _xcconfig(repo: Repo, rel: str | None) -> dict[str, str]:
+    """Assignments of an .xcconfig. KeyError when it is not in the repo; AttributeError on a line that is not an
+    assignment (#include and #include? are not followed); _Unresolved when it reassigns a key the audit reads."""
+    settings: dict[str, str] = {}
+    for line in repo.files[rel]:
+        line = line.split("//", 1)[0].strip()
+        if not line:
+            continue
+        m = XCCONFIG_ASSIGN.fullmatch(line)
+        key, value = m.group(1), m.group(2).strip().removesuffix(";").strip()
+        if key in settings and key in (SWIFT_CONDITIONS, SWIFT_FLAGS):
+            raise _Unresolved(key)  # a second assignment's $(inherited) means the first one
+        settings[key] = value
+    return settings
+
+
+def _configuration_levels(repo: Repo, objects: dict, path, list_id, name: str) -> list[list[str] | None]:
+    """The build settings, then the baseConfigurationReference xcconfig, of configuration name in list_id."""
+    configuration_list = objects.get(list_id, {})
+    if configuration_list.get("isa") != "XCConfigurationList":
+        raise _Unresolved(list_id)
+    found = [objects.get(c, {}) for c in configuration_list.get("buildConfigurations", [])]
+    found = [c for c in found if c.get("isa") == "XCBuildConfiguration" and c.get("name") == name]
+    if len(found) != 1:
+        raise _Unresolved(name)  # missing, or ambiguous
+    configuration = found[0]
+    if "baseConfigurationReferenceAnchor" in configuration:
+        raise _Unresolved("xcconfig in a synchronized folder")
+    levels = [_conditions_level(configuration.get("buildSettings", {}))]
+    if "baseConfigurationReference" in configuration:
+        levels.append(_conditions_level(_xcconfig(repo, path(configuration["baseConfigurationReference"]))))
+    return levels
+
+
+def _resolve_conditions(levels: list[list[str] | None]) -> set[str]:
+    """Value of the highest level that sets the conditions; $(inherited) is followed to the next one only."""
+    defined = [tokens for tokens in levels if tokens is not None]
+    if not defined:
+        return set()  # Xcode's default: no condition
+    top, below = set(defined[0]), defined[1:]
+    if not top & INHERITED:
+        return top
+    if below and INHERITED & set(below[0]):
+        raise _Unresolved("$(inherited) deeper than one level")
+    return (top - INHERITED) | set(below[0] if below else ())
+
+
+def _shipped_conditions(repo: Repo) -> frozenset[str] | None:
+    """Swift compilation conditions in effect in any archive configuration of any shipping target of the repo's
+    Xcode projects (a union: a condition set by one target counts). None when anything cannot be resolved."""
+    projects = [rel for rel in repo.files if pathlib.PurePosixPath(rel).name == "project.pbxproj"]
+    if any(pathlib.PurePosixPath(r).name == "project.pbxproj" or SHARED_SCHEME.search(r) for r in repo.unread):
+        return None
+    conditions: set[str] = set()
+    shipping = 0
+    try:
+        configurations = _archive_configurations(repo)
+        for rel in projects:
+            objects = {k: o for k, o in _plist(repo.text(rel))["objects"].items() if isinstance(o, dict)}
+            path = _pbx_paths(pathlib.PurePosixPath(rel).parent.parent, objects)
+            project = [o for o in objects.values() if o.get("isa") == "PBXProject"]
+            if len(project) != 1:
+                raise _Unresolved(rel)
+            for target in objects.values():
+                if target.get("isa") != "PBXNativeTarget" or target.get("productType") in TEST_PRODUCT_TYPES:
+                    continue
+                shipping += 1
+                for name in configurations:
+                    levels = (_configuration_levels(repo, objects, path, target.get("buildConfigurationList"), name)
+                              + _configuration_levels(repo, objects, path, project[0].get("buildConfigurationList"), name))
+                    conditions |= _resolve_conditions(levels)
+    except (_Unresolved, ET.ParseError, ValueError, RecursionError, KeyError, TypeError, AttributeError):
+        return None
+    return frozenset(conditions) if shipping else None
 
 
 def c_auth04(c: Ctx):
@@ -1074,9 +1231,15 @@ def c_auth04(c: Ctx):
         if not any(re.search(r"(?<!!)BuildConfig\.DEBUG(?!\s*==\s*false)", w) for w in window):
             hits.append((rel, n, line))
     swift = c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"})
-    targets = _ios_targets(c.repo) if swift else {}
+    xcode = _ios_index(c.repo, "project.pbxproj", _xcode_targets) if swift else {}
+    spm = _ios_index(c.repo, "Package.swift", _spm_targets) if swift else {}
+    targets = {p: xcode.get(p, set()) | spm.get(p, set()) for p in xcode.keys() | spm.keys()}
+    shipped = _shipped_conditions(c.repo) if swift else None
     for rel, n, line in swift:
-        if not _ios_not_shipped_guarded(c.repo.files[rel], n - 1) and not _ios_test_only(targets, rel):
+        # The Xcode configuration applies only to a file an Xcode target compiles and no Swift package does.
+        kinds = _membership(xcode, rel)
+        own = shipped if kinds and "unknown" not in kinds and not _membership(spm, rel) else None
+        if not _ios_not_shipped_guarded(c.repo.files[rel], n - 1, own) and not _ios_test_only(targets, rel):
             hits.append((rel, n, line))
     c.emit("AUTH-04", "finding" if hits else "pass", hits)
 

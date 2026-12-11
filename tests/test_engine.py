@@ -1,5 +1,6 @@
 import io
 import json
+import os
 import pathlib
 import subprocess
 import tempfile
@@ -1536,7 +1537,7 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual(self.auth04_in(build, folders), dict.fromkeys(folders, "pass"))
 
     def test_auth04_revision_is_bumped(self):
-        self.assertEqual(audit.REVISION.get("AUTH-04"), 5)
+        self.assertEqual(audit.REVISION.get("AUTH-04"), 6)
 
     STAGING_LINE = "let environment: AxeptioEnvironment = .staging\n"
 
@@ -1650,6 +1651,359 @@ class SnippetTest(unittest.TestCase):
         for entry in block:
             with self.subTest(entry=entry):
                 self.assertRegex(entry, r'^\s+"[^"]+",\s+#\s+\S')
+
+    # MSK-557: custom conditions absent from the shipped configuration of the app's Xcode project.
+    COND = "SWIFT_ACTIVE_COMPILATION_CONDITIONS"
+    PROJECT = "App.xcodeproj/project.pbxproj"
+    SCHEMES = "App.xcodeproj/xcshareddata/xcschemes/"
+
+    @classmethod
+    def pbx(cls, v):
+        if isinstance(v, dict):
+            return "{" + "".join(f"{cls.pbx(k)} = {cls.pbx(x)}; " for k, x in v.items()) + "}"
+        if isinstance(v, (list, tuple)):
+            return "(" + "".join(f"{cls.pbx(x)}, " for x in v) + ")"
+        return '"' + v + '"'
+
+    def xcode(self, targets, project=None, swift="Env.swift", synced=None, twice=False):
+        """A project.pbxproj whose targets each compile App/<swift> and carry build configurations.
+
+        targets: (name, product type, {configuration: build settings}); project: {configuration: build settings},
+        default Debug and Release without settings. A (settings, xcconfig path) tuple adds a SOURCE_ROOT-relative
+        baseConfigurationReference. synced: targets compile the App folder as an Xcode 16 synchronized group, with
+        membership exceptions when synced == "exceptions". twice: a second, identical PBXProject object."""
+        objs, ids = {}, iter(range(100, 1000))
+
+        def new(o):
+            objs[k := f"X{next(ids)}"] = o
+            return k
+
+        def config_list(configs):
+            refs = []
+            for name, settings in configs.items():
+                settings, base = settings if isinstance(settings, tuple) else (settings, None)
+                o = {"isa": "XCBuildConfiguration", "buildSettings": settings, "name": name}
+                if base:
+                    o["baseConfigurationReference"] = new({"isa": "PBXFileReference", "path": base,
+                                                           "sourceTree": "SOURCE_ROOT"})
+                refs.append(new(o))
+            return new({"isa": "XCConfigurationList", "buildConfigurations": refs})
+
+        ref = new({"isa": "PBXFileReference", "path": swift, "sourceTree": "<group>"})
+        if synced:
+            folder = new({"isa": "PBXFileSystemSynchronizedRootGroup", "path": "App", "sourceTree": "<group>",
+                          **({"exceptions": ["E1"]} if synced == "exceptions" else {})})
+        else:
+            folder = new({"isa": "PBXGroup", "children": [ref], "path": "App", "sourceTree": "<group>"})
+        main = new({"isa": "PBXGroup", "sourceTree": "<group>", "children": [folder]})
+        tids = []
+        for name, product_type, configs in targets:
+            phase = new({"isa": "PBXSourcesBuildPhase", "files": [new({"isa": "PBXBuildFile", "fileRef": ref})]})
+            tids.append(new({"isa": "PBXNativeTarget", "buildPhases": [] if synced else [phase], "name": name,
+                             "productType": product_type, "buildConfigurationList": config_list(configs),
+                             **({"fileSystemSynchronizedGroups": [folder]} if synced else {})}))
+        objs["J1"] = {"isa": "PBXProject", "mainGroup": main, "targets": tids,
+                      "buildConfigurationList": config_list({"Debug": {}, "Release": {}} if project is None else project)}
+        if twice:
+            objs["J2"] = objs["J1"]
+        return "// !$*UTF8*$!\n" + self.pbx({"archiveVersion": "1", "objects": objs, "rootObject": "J1"}) + "\n"
+
+    @staticmethod
+    def scheme(configuration):
+        attribute = "" if configuration is None else f' buildConfiguration = "{configuration}"'
+        return ('<?xml version="1.0" encoding="UTF-8"?>\n<Scheme LastUpgradeVersion = "1600" version = "1.7">\n'
+                f'   <BuildAction parallelizeBuildables = "YES"/>\n   <ArchiveAction{attribute}\n'
+                '      revealArchiveInOrganizer = "YES">\n   </ArchiveAction>\n</Scheme>\n')
+
+    def app(self, release, debug="DEBUG STAGING", name="App"):
+        """One app target: Debug and Release settings for SWIFT_ACTIVE_COMPILATION_CONDITIONS (None leaves it unset)."""
+        def settings(v):
+            return {} if v is None else {self.COND: v}
+        return (name, self.APP, {"Debug": settings(debug), "Release": settings(release)})
+
+    def shipped(self, code=None, targets=None, project=None, files=None, swift="Env.swift"):
+        """AUTH-04 outcome for App/<swift> (default: the reference under #if STAGING) in an Xcode project."""
+        rel = f"App/{swift}"
+        code = f"#if STAGING\n{self.STAGING_LINE}#endif\n" if code is None else code
+        got = self.scan({"Package.resolved": self.IOS_PIN, "App/App.swift": "import AxeptioSDK\n",
+                         self.PROJECT: self.xcode(targets or [self.app(None)], project, swift),
+                         rel: "import AxeptioSDK\n" + code, **(files or {})})["AUTH-04"]
+        return "finding" if got == f"finding:{rel}" else got
+
+    def test_auth04_ios_condition_only_in_debug_with_release_archive_exempts(self):
+        for files in ({}, {self.SCHEMES + "App.xcscheme": self.scheme("Release")}):
+            for release in (None, "", "FOO", "$(inherited)", ["$(inherited)", "FOO"]):
+                with self.subTest(files=files, release=release):
+                    self.assertEqual(self.shipped(targets=[self.app(release)], files=files), "pass")
+
+    def test_auth04_ios_condition_set_in_archive_configuration_is_a_finding(self):
+        for release in ("STAGING", "FOO STAGING", ["FOO", "STAGING"], "$(inherited) STAGING"):
+            with self.subTest(release=release):
+                self.assertEqual(self.shipped(targets=[self.app(release)]), "finding")
+        for project in ({"Debug": {}, "Release": {self.COND: "STAGING"}},):
+            with self.subTest(project=project):
+                self.assertEqual(self.shipped(targets=[self.app(None)], project=project), "finding")
+                self.assertEqual(self.shipped(targets=[self.app("$(inherited)")], project=project), "finding")
+        project = {"Debug": {}, "Release": {self.COND: "STAGING"}}
+        self.assertEqual(self.shipped(targets=[self.app("FOO")], project=project), "pass")  # target level overrides
+
+    def test_auth04_ios_custom_archive_configuration_from_the_scheme_is_honoured(self):
+        def target(release, store):
+            return [("App", self.APP, {"Debug": {self.COND: "STAGING"}, "Release": {self.COND: release},
+                                       "AppStore": {self.COND: store}})]
+        project = {"Debug": {}, "Release": {}, "AppStore": {}}
+        for scheme_dir in (self.SCHEMES, "App.xcworkspace/xcshareddata/xcschemes/"):
+            files = {scheme_dir + "App.xcscheme": self.scheme("AppStore")}
+            with self.subTest(scheme_dir=scheme_dir):
+                self.assertEqual(self.shipped(targets=target("STAGING", "FOO"), project=project, files=files), "pass")
+                self.assertEqual(self.shipped(targets=target("FOO", "STAGING"), project=project, files=files), "finding")
+
+    def test_auth04_ios_without_shared_scheme_falls_back_to_release(self):
+        project = {"Debug": {}, "Release": {}, "AppStore": {}}
+        targets = [("App", self.APP, {"Debug": {}, "Release": {self.COND: "STAGING"}, "AppStore": {}})]
+        user_scheme = {"App.xcodeproj/xcuserdata/me.xcuserdatad/xcschemes/App.xcscheme": self.scheme("AppStore")}
+        self.assertEqual(self.shipped(targets=targets, project=project, files=user_scheme), "finding")
+        no_release = [("App", self.APP, {"Debug": {self.COND: "STAGING"}, "AppStore": {}})]
+        self.assertEqual(self.shipped(targets=no_release, project={"Debug": {}, "AppStore": {}}), "finding")
+
+    def test_auth04_ios_archive_configuration_missing_from_a_level_is_a_finding(self):
+        files = {self.SCHEMES + "App.xcscheme": self.scheme("AppStore")}
+        self.assertEqual(self.shipped(targets=[self.app("FOO")], files=files), "finding")  # target lacks AppStore
+        target = [("App", self.APP, {"Release": {}, "AppStore": {}})]
+        self.assertEqual(self.shipped(targets=target, project={"Release": {}}, files=files), "finding")  # project lacks it
+
+    def test_auth04_ios_every_shared_scheme_archive_configuration_counts(self):
+        targets = [("App", self.APP, {"Debug": {}, "Release": {}, "Beta": {self.COND: "STAGING"}})]
+        project = {"Debug": {}, "Release": {}, "Beta": {}}
+        files = {self.SCHEMES + "App.xcscheme": self.scheme("Release"), self.SCHEMES + "Beta.xcscheme": self.scheme("Beta")}
+        self.assertEqual(self.shipped(targets=targets, project=project, files=files), "finding")
+        files[self.SCHEMES + "Beta.xcscheme"] = self.scheme("Release")
+        self.assertEqual(self.shipped(targets=targets, project=project, files=files), "pass")
+
+    def test_auth04_ios_unreadable_scheme_is_a_finding(self):
+        for text in ("<Scheme><ArchiveAction buildConfiguration='Release'>", "not xml",
+                     self.scheme(None), self.scheme(""), "<Other><ArchiveAction buildConfiguration='Release'/></Other>",
+                     "<Scheme><BuildAction/></Scheme>",
+                     '<!DOCTYPE s [<!ENTITY r "Release">]><Scheme><ArchiveAction buildConfiguration="&r;"/></Scheme>'):
+            with self.subTest(text=text):
+                files = {self.SCHEMES + "App.xcscheme": text}
+                self.assertEqual(self.shipped(targets=[self.app("FOO")], files=files), "finding")
+
+    def test_auth04_ios_reads_the_base_configuration_xcconfig(self):
+        def target(xcconfig_path):
+            return [("App", self.APP, {"Debug": {}, "Release": ({}, xcconfig_path)})]
+        for text, expected in ((f"{self.COND} = STAGING\n", "finding"),
+                               (f"{self.COND} = FOO STAGING;\n", "finding"),
+                               (f"// note\n{self.COND} = FOO // STAGING\n", "pass"),
+                               (f"{self.COND} = FOO\n", "pass"),
+                               (f"{self.COND} = FOO;\n", "pass"),
+                               (f"  {self.COND}=FOO  \n", "pass"),
+                               ("OTHER_LDFLAGS = -ObjC\nOTHER_LDFLAGS = -lz\n", "pass"),
+                               ("", "pass")):
+            with self.subTest(text=text):
+                files = {"Config/Release.xcconfig": text}
+                self.assertEqual(self.shipped(targets=target("Config/Release.xcconfig"), files=files), expected)
+
+    def test_auth04_ios_target_settings_override_the_xcconfig(self):
+        targets = [("App", self.APP, {"Debug": {}, "Release": ({self.COND: "FOO"}, "Config/Release.xcconfig")})]
+        files = {"Config/Release.xcconfig": f"{self.COND} = STAGING\n"}
+        self.assertEqual(self.shipped(targets=targets, files=files), "pass")
+        targets = [("App", self.APP, {"Debug": {}, "Release": ({self.COND: "$(inherited)"}, "Config/Release.xcconfig")})]
+        self.assertEqual(self.shipped(targets=targets, files=files), "finding")
+
+    def test_auth04_ios_inherited_is_followed_one_level(self):
+        for target, project, expected in (("$(inherited)", "STAGING", "finding"),
+                                          ("${inherited}", "STAGING", "finding"),
+                                          ("$(inherited) FOO", "BAR", "pass"),
+                                          ("$(inherited)", None, "pass"),
+                                          ("$(inherited)", "$(inherited)", "finding"),
+                                          ("$(inherited)", "$(inherited) FOO", "finding")):
+            with self.subTest(target=target, project=project):
+                p = {"Debug": {}, "Release": {} if project is None else {self.COND: project}}
+                self.assertEqual(self.shipped(targets=[self.app(target)], project=p), expected)
+
+    def test_auth04_ios_inherited_from_the_project_xcconfig_is_deeper(self):
+        project = {"Debug": {}, "Release": ({self.COND: "$(inherited)"}, "Config/Project.xcconfig")}
+        files = {"Config/Project.xcconfig": f"{self.COND} = FOO\n"}
+        self.assertEqual(self.shipped(targets=[self.app("$(inherited)")], project=project, files=files), "finding")
+        self.assertEqual(self.shipped(targets=[self.app(None)], project=project, files=files), "pass")
+
+    def test_auth04_ios_unresolved_xcconfig_is_a_finding(self):
+        def target(path):
+            return [("App", self.APP, {"Debug": {}, "Release": ({}, path)})]
+        for text in ('#include "Shared.xcconfig"\n', '#include? "Shared.xcconfig"\n',
+                     f"{self.COND}[config=Release] = FOO\n", f"{self.COND}[sdk=iphoneos*] = FOO\n",
+                     f"{self.COND} = FOO\n{self.COND} = $(inherited) BAR\n", "not an assignment\n",
+                     f"{self.COND} = $(EXTRA_CONDITIONS)\n", "OTHER_SWIFT_FLAGS = -DSTAGING\n",
+                     'OTHER_SWIFT_FLAGS = "-DSTAGING"\n',
+                     "OTHER_SWIFT_FLAGS = -DSTAGING\nOTHER_SWIFT_FLAGS = $(inherited) -Onone\n"):
+            with self.subTest(text=text):
+                files = {"Config/Release.xcconfig": text, "Config/Shared.xcconfig": ""}
+                self.assertEqual(self.shipped(targets=target("Config/Release.xcconfig"), files=files), "finding")
+        self.assertEqual(self.shipped(targets=target("Config/Missing.xcconfig")), "finding")
+        self.assertEqual(self.shipped(targets=target("../Outside.xcconfig")), "finding")
+
+    def test_auth04_ios_unresolved_build_settings_are_findings(self):
+        for settings in ({self.COND: "$(EXTRA_CONDITIONS)"}, {self.COND: "FOO $(EXTRA)"}, {self.COND: "FOO=1"},
+                         {self.COND: '\\"FOO\\"'}, {self.COND + "[sdk=iphoneos*]": "FOO"},
+                         {self.COND: {"a": "b"}}, {self.COND: [["FOO"]]},
+                         {"OTHER_SWIFT_FLAGS": "-DSTAGING"}, {"OTHER_SWIFT_FLAGS": "$(inherited) -D STAGING"},
+                         {"OTHER_SWIFT_FLAGS": ["-D", "STAGING"]}, {"OTHER_SWIFT_FLAGS": "$(EXTRA_FLAGS)"},
+                         {"OTHER_SWIFT_FLAGS": '$(inherited) \\"-DSTAGING\\"'},
+                         {"OTHER_SWIFT_FLAGS[arch=arm64]": "-Onone"}):
+            with self.subTest(settings=settings):
+                targets = [("App", self.APP, {"Debug": {}, "Release": settings})]
+                self.assertEqual(self.shipped(targets=targets), "finding")
+        targets = [("App", self.APP, {"Debug": {}, "Release": {"OTHER_SWIFT_FLAGS": "$(inherited) -Xfrontend -warn-long-function-bodies=200"}})]
+        self.assertEqual(self.shipped(targets=targets), "pass")
+
+    def test_auth04_ios_other_swift_flags_at_any_level_count(self):
+        project = {"Debug": {}, "Release": {"OTHER_SWIFT_FLAGS": "-D STAGING"}}
+        self.assertEqual(self.shipped(targets=[self.app("FOO")], project=project), "finding")
+
+    def test_auth04_ios_two_app_targets_with_different_values_is_a_finding(self):
+        both = [self.app("FOO"), self.app("STAGING", name="AppPro")]
+        self.assertEqual(self.shipped(targets=both), "finding")
+        self.assertEqual(self.shipped(targets=list(reversed(both))), "finding")
+        self.assertEqual(self.shipped(targets=[self.app("FOO"), self.app("BAR", name="AppPro")]), "pass")
+        extension = ("Widget", "com.apple.product-type.app-extension", {"Debug": {}, "Release": {self.COND: "STAGING"}})
+        self.assertEqual(self.shipped(targets=[self.app("FOO"), extension]), "finding")
+        test = ("AppTests", self.UNIT, {"Debug": {}, "Release": {self.COND: "STAGING"}})
+        self.assertEqual(self.shipped(targets=[self.app("FOO"), test]), "pass")
+
+    def test_auth04_ios_declarative_list_keeps_applying(self):
+        line = self.STAGING_LINE
+        for targets in ([self.app("DEBUG")], [self.app("$(EXTRA)")]):
+            with self.subTest(targets=targets):
+                self.assertEqual(self.shipped(f"#if DEBUG\n{line}#endif\n", targets=targets), "pass")
+        self.assertEqual(self.shipped(targets=[self.app("$(EXTRA)")]), "finding")
+
+    def test_auth04_ios_shipped_configuration_follows_the_guard_stack(self):
+        line = self.STAGING_LINE
+        for code, expected in ((f"#if STAGING && os(iOS)\n{line}#endif\n", "pass"),
+                               (f"#if STAGING || os(iOS)\n{line}#endif\n", "finding"),
+                               (f"#if STAGING || QA\n{line}#endif\n", "pass"),
+                               (f"#if STAGING || FOO\n{line}#endif\n", "finding"),
+                               (f"#if os(iOS)\nlet a = 1\n#elseif STAGING\n{line}#endif\n", "pass"),
+                               (f"#if !STAGING\n{line}#endif\n", "finding"),
+                               (f"#if STAGING\nlet a = 1\n#else\n{line}#endif\n", "finding"),
+                               (f"#if FOO\n{line}#endif\n", "finding"),
+                               (f"#if true\n{line}#endif\n", "finding"),
+                               (f"#if false\n{line}#endif\n", "finding"),
+                               (f"#if canImport(UIKit)\n{line}#endif\n", "finding"),
+                               (f"#if STAGING\n#endif\n{line}", "finding")):
+            with self.subTest(code=code):
+                self.assertEqual(self.shipped(code, targets=[self.app("FOO")]), expected)
+
+    def test_auth04_ios_unreadable_project_is_a_finding(self):
+        files = {self.PROJECT: "{ objects = { broken"}
+        self.assertEqual(self.shipped(files=files), "finding")
+        deep = "{ objects = " + "(" * 5000 + ")" * 5000 + "; }"
+        self.assertEqual(self.shipped(files={self.PROJECT: deep}), "finding")
+        self.assertEqual(self.shipped(files={"Other.xcodeproj/project.pbxproj": "{ broken"}), "finding")
+
+    def test_auth04_ios_malformed_configuration_objects_are_findings(self):
+        good = self.xcode([("App", self.APP, {"Debug": {}, "Release": ({}, "Config/Release.xcconfig")})])
+        files = {"Config/Release.xcconfig": f"{self.COND} = FOO\n"}
+        self.assertEqual(self.shipped(files={self.PROJECT: good, **files}), "pass")
+        for old, new in (('"buildConfigurationList" = "X1', '"buildConfigurationList" = "Z1'),
+                         ('"isa" = "XCConfigurationList"', '"isa" = "Other"'),
+                         ('"buildSettings" = {}; "name" = "Release"', '"buildSettings" = "x"; "name" = "Release"'),
+                         ('"baseConfigurationReference" = "X1', '"baseConfigurationReference" = "Z1'),
+                         ('"sourceTree" = "SOURCE_ROOT"', '"sourceTree" = "SDKROOT"'),
+                         ('"isa" = "XCBuildConfiguration"; "buildSettings" = {}; "name" = "Release"',
+                          '"isa" = "PBXFileReference"; "buildSettings" = {}; "name" = "Release"'),
+                         ('"buildConfigurationList" = "X1', '"buildConfigurationList" = ("X1", ); "x" = "X1'),
+                         ('"objects" = {', '"objects" = "x"; "unused" = {'),
+                         ('"objects" = {', '"other" = {')):
+            text = good.replace(old, new, 1)
+            with self.subTest(old=old, new=new):
+                self.assertNotEqual(text, good)
+                self.assertEqual(self.shipped(files={self.PROJECT: text, **files}), "finding")
+
+    def test_auth04_ios_duplicate_project_object_is_a_finding(self):
+        self.assertEqual(self.shipped(files={self.PROJECT: self.xcode([self.app("FOO")], twice=True)}), "finding")
+
+    def test_auth04_ios_synchronized_folders_follow_their_membership(self):
+        self.assertEqual(self.shipped(files={self.PROJECT: self.xcode([self.app("FOO")], synced=True)}), "pass")
+        self.assertEqual(self.shipped(files={self.PROJECT: self.xcode([self.app("FOO")], synced="exceptions")}),
+                         "finding")
+
+    def test_auth04_ios_scheme_without_archive_configuration_is_a_finding_even_for_nameless_configurations(self):
+        text = self.xcode([self.app("FOO")]).replace('; "name" = "Release"', "")
+        files = {self.PROJECT: text, self.SCHEMES + "App.xcscheme": self.scheme(None)}
+        self.assertEqual(self.shipped(files=files), "finding")
+
+    def test_auth04_ios_unreadable_project_file_is_a_finding(self):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {"Package.resolved": self.IOS_PIN, self.PROJECT: self.xcode([self.app("FOO")]),
+                      "Other.xcodeproj/project.pbxproj": self.xcode([self.app("FOO")]),
+                      "App/Env.swift": f"import AxeptioSDK\n#if STAGING\n{self.STAGING_LINE}#endif\n"})
+            other = pathlib.Path(d, "Other.xcodeproj/project.pbxproj")
+            other.chmod(0)
+            try:
+                if os.access(other, os.R_OK):
+                    self.skipTest("running with read access to mode 000 files")
+                got = outcomes(audit.scan(d, LATEST))["AUTH-04"]
+            finally:
+                other.chmod(0o644)
+        self.assertEqual(got, "finding:App/Env.swift")
+
+    def test_auth04_ios_duplicate_configuration_name_is_a_finding(self):
+        good = self.xcode([self.app("STAGING", debug="FOO")])
+        text = good.replace('"name" = "Debug"', '"name" = "Release"', 1)  # the first Release sets FOO only
+        self.assertNotEqual(text, good)
+        self.assertEqual(self.shipped(files={self.PROJECT: text}), "finding")
+
+    def test_auth04_ios_synchronized_base_configuration_is_a_finding(self):
+        targets = [("App", self.APP, {"Debug": {}, "Release": {}})]
+        good = self.xcode(targets)
+        text = good.replace('"name" = "Release"', '"name" = "Release"; "baseConfigurationReferenceAnchor" = "X999"; '
+                            '"baseConfigurationReferenceRelativePath" = "Release.xcconfig"', 1)
+        self.assertEqual(self.shipped(files={self.PROJECT: text}), "finding")
+
+    def test_auth04_ios_without_shipping_target_is_a_finding(self):
+        text = self.xcode([self.app("FOO")]).replace(self.APP, self.UNIT)
+        self.assertEqual(self.shipped(files={self.PROJECT: text}), "pass")  # test-only membership, MSK-535 path
+        # A second project with no shipping target adds nothing; a repo whose only project has none exempts nothing.
+        lone = self.xcode([("AppTests", self.UNIT, {"Debug": {}, "Release": {}})])
+        self.assertIsNone(audit._shipped_conditions(self.repo_of({self.PROJECT: lone})))
+
+    def test_auth04_ios_file_outside_the_xcode_project_gets_no_extra_exemption(self):
+        code = "import AxeptioSDK\n#if STAGING\n" + self.STAGING_LINE + "#endif\n"
+        project = self.xcode([self.app("FOO")])
+        for rel in ("Other/Env.swift", "Sources/Kit/Env.swift"):
+            with self.subTest(rel=rel):
+                got = self.scan({"Package.resolved": self.IOS_PIN, self.PROJECT: project, rel: code,
+                                 "Package.swift": 'let p = Package(name: "Kit", targets: [.target(name: "Kit")])\n'})
+                self.assertEqual(got["AUTH-04"], f"finding:{rel}")
+
+    def test_auth04_ios_file_also_in_a_spm_target_gets_no_extra_exemption(self):
+        files = {"Package.swift": 'let p = Package(name: "Kit", targets: [.target(name: "Kit", path: "App")])\n'}
+        self.assertEqual(self.shipped(targets=[self.app("FOO")], files=files), "finding")
+
+    def test_auth04_ios_without_xcode_project_conditions_are_unresolved(self):
+        self.assertIsNone(audit._shipped_conditions(self.repo_of({"App/Env.swift": "let a = 1\n"})))
+
+    def test_auth04_ios_oversized_project_files_are_findings(self):
+        big = "// " + "x" * audit.MAX_BYTES + "\n"
+        for path in ("Other.xcodeproj/project.pbxproj", self.SCHEMES + "Big.xcscheme"):
+            with self.subTest(path=path):
+                self.assertEqual(self.shipped(targets=[self.app("FOO")], files={path: big}), "finding")
+
+    def test_auth04_ios_xcconfig_outside_the_main_group_is_a_finding(self):
+        good = self.xcode([("App", self.APP, {"Debug": {}, "Release": ({}, "Release.xcconfig")})])
+        text = good.replace('"path" = "Release.xcconfig"; "sourceTree" = "SOURCE_ROOT"',
+                            '"path" = "Release.xcconfig"; "sourceTree" = "<group>"', 1)
+        self.assertNotEqual(text, good)
+        # Not reachable from the main group: no repo path, so unresolved.
+        self.assertEqual(self.shipped(files={self.PROJECT: text, "Release.xcconfig": f"{self.COND} = FOO\n"}), "finding")
+
+    def repo_of(self, files):
+        d = tempfile.mkdtemp()
+        self.addCleanup(__import__("shutil").rmtree, d)
+        write(d, files)
+        return audit.Repo(pathlib.Path(d))
 
     IOS_PIN = '{"pins":[{"identity":"native-ios-sdk","state":{"version":"1.5.0"}}]}'
 
