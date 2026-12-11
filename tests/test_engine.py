@@ -1378,6 +1378,14 @@ class SnippetTest(unittest.TestCase):
         no_kotlin = self.auth04_in("", ("commonTest", "androidUnitTest", "jvmTest"))
         self.assertEqual(no_kotlin, {"commonTest": "pass", "androidUnitTest": "pass", "jvmTest": "finding"})
 
+    def test_auth04_braces_inside_gradle_strings_do_not_shift_blocks(self):
+        build = ('android {\n    buildTypes {\n        create("beta") { buildConfigField("String", "OPEN", "\\"{\\"") }\n'
+                 '        create("rc") { buildConfigField("String", "URL", "\\"https://acme.io\\"") }\n'
+                 '        create("qa") { isDebuggable = true }\n    }\n}\n'
+                 'val sample = """android { buildTypes { create("staging") { isDebuggable = true } } }"""\n')
+        got = self.auth04_in(build, ("beta", "rc", "qa", "staging"))
+        self.assertEqual(got, {"beta": "finding", "rc": "finding", "qa": "pass", "staging": "finding"})
+
     def test_auth04_build_types_outside_the_module_file_stay_findings(self):
         qa = 'android { buildTypes { create("qa") { isDebuggable = true } } }\n'
         cases = {

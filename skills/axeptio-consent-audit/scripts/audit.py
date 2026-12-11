@@ -368,7 +368,7 @@ KMP_TARGETS = (
 
 DEFAULT_BUILD_TYPES = ("debug", "release")  # created by the Android Gradle plugin in every module
 
-GRADLE_COMMENT = re.compile(r"//[^\n]*|/\*[\s\S]*?\*/")
+GRADLE_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/')
 GRADLE_ENTRY = re.compile(r"(?:\b(?:create|getByName|register|maybeCreate)\s*\(\s*[\"'](\w+)[\"']\s*\)|\b(\w+))\s*\{")
 DEBUGGABLE = re.compile(r"\b(?:isDebuggable|debuggable)\s*(?:=\s*|\(\s*|\s+)(true|false)\b")
 INIT_WITH_DEBUG = re.compile(r"\binitWith\s*\(?\s*(?:buildTypes\s*\.\s*)?(?:getByName\s*\(\s*[\"']debug[\"']\s*\)|debug\b)")
@@ -474,10 +474,18 @@ def _kmp_not_shipped(text: str) -> set[str]:
     return excluded
 
 
+def _gradle_code(text: str) -> str:
+    """Comments dropped and string literals kept without braces, so only code braces open and close blocks."""
+    def clean(m):
+        token = m.group()
+        return "" if token.startswith(("//", "/*")) else re.sub(r"[{}]", " ", token)
+    return GRADLE_NOISE.sub(clean, text)
+
+
 def _declared_not_shipped(repo: Repo, module: str) -> set[str]:
     """Extra not-shipped source sets read from the module's build file only; empty when there is none."""
     prefix = f"{module}/" if module else ""
-    text = GRADLE_COMMENT.sub("", repo.text(f"{prefix}build.gradle.kts") or repo.text(f"{prefix}build.gradle"))
+    text = _gradle_code(repo.text(f"{prefix}build.gradle.kts") or repo.text(f"{prefix}build.gradle"))
     return _android_not_shipped(text) | _kmp_not_shipped(text)
 
 
