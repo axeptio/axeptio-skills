@@ -1783,6 +1783,16 @@ class SnippetTest(unittest.TestCase):
                 shared = {self.SCHEMES + "App.xcscheme": self.scheme("Release")}
                 self.assertEqual(self.shipped(targets=targets, project=project, files={**user, **shared}), "finding")
 
+    def test_auth04_ios_xcscheme_outside_an_xcschemes_folder_is_not_a_scheme(self):
+        targets = [("App", self.APP, {"Debug": {}, "Release": {self.COND: "STAGING"}, "AppStore": {}})]
+        project = {"Debug": {}, "Release": {}, "AppStore": {}}
+        for text in (self.scheme("AppStore"), "not xml"):
+            with self.subTest(text=text):
+                files = {"Docs/notes.xcscheme": text}
+                self.assertEqual(self.shipped(targets=targets, project=project, files=files), "finding")
+        stray = {"Docs/notes.xcscheme": "not xml", self.SCHEMES + "App.xcscheme": self.scheme("AppStore")}
+        self.assertEqual(self.shipped(targets=targets, project=project, files=stray), "pass")
+
     def test_auth04_ios_user_scheme_archiving_release_changes_nothing(self):
         user = {self.USER_SCHEMES + "App.xcscheme": self.scheme("Release")}
         self.assertEqual(self.shipped(targets=[self.app("FOO")], files=user), "pass")

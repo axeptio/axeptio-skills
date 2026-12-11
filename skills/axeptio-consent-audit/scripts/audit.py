@@ -86,8 +86,9 @@ class Repo:
             rel = p.relative_to(root)
             if any(part in SKIP_DIRS for part in rel.parts) or not p.is_file():
                 continue
-            if p.suffix not in SOURCE | BUILD and p.suffix != XCODE_SCHEME:
-                continue
+            scheme = p.suffix == XCODE_SCHEME
+            if p.suffix not in SOURCE | BUILD and not (scheme and rel.parent.name == "xcschemes"):
+                continue  # a .xcscheme is a scheme only in an xcschemes folder (xcshareddata or xcuserdata)
             if p.stat().st_size > MAX_BYTES:
                 self.unread.add(rel.as_posix())
                 continue
@@ -96,7 +97,7 @@ class Repo:
             except OSError:
                 self.unread.add(rel.as_posix())
                 continue
-            if p.suffix == XCODE_SCHEME:
+            if scheme:
                 self.schemes[rel.as_posix()] = text
             else:
                 self.files[rel.as_posix()] = text.splitlines()
