@@ -397,13 +397,17 @@ def _not_shipped_condition(text: str) -> bool:
 
 
 SWIFT_STRING_OPEN = re.compile(r'(#*)("""|")')
+SWIFT_REGEX_OPEN = re.compile(r"(#+)/(\s*$)?")
 
 
 def _swift_lex_line(line: str, ctx: list[tuple[str, int]]) -> None:
     """Advance ctx, the open Swift contexts, over one line: ("block", 0) a block comment (they nest), ("str", n) or
-    ("mstr", n) a single- or multi-line string literal with n raw-string hashes, ("interp", p) an interpolation with
-    p open parentheses. Raises ValueError for a single-line literal left open at the end of the line."""
-    i = 0
+    ("mstr", n) a single- or multi-line string literal with n raw-string hashes, ("regex", n) or ("mregex", n) a
+    single- or multi-line extended regex literal #/…/# with n hashes, ("interp", p) an interpolation with p open
+    parentheses. Raises ValueError when the state is unknown: a single-line literal left open at the end of the
+    line, or a block comment opened after a bare "/" on the same line (maybe a /…/ regex literal, maybe a
+    division) and still open at its end."""
+    i, slash, suspect = 0, False, None
     while i < len(line):
         kind, depth = ctx[-1] if ctx else ("code", 0)
         if kind == "block":
@@ -413,6 +417,14 @@ def _swift_lex_line(line: str, ctx: list[tuple[str, int]]) -> None:
             elif step == "*/":
                 ctx.pop()
             i += 2 if step in ("/*", "*/") else 1
+        elif kind in ("regex", "mregex"):
+            if line[i] == "\\":
+                i += 2
+            elif line.startswith("/" + "#" * depth, i):
+                ctx.pop()
+                i += 1 + depth
+            else:
+                i += 1
         elif kind in ("str", "mstr"):
             hashes = "#" * depth
             if line.startswith("\\" + hashes, i):
@@ -428,20 +440,28 @@ def _swift_lex_line(line: str, ctx: list[tuple[str, int]]) -> None:
         elif line.startswith("//", i):
             break
         elif line.startswith("/*", i):
+            if slash and suspect is None:
+                suspect = len(ctx)
             ctx.append(("block", 0))
             i += 2
+        elif m := SWIFT_REGEX_OPEN.match(line, i):
+            ctx.append(("regex" if m.group(2) is None else "mregex", len(m.group(1))))
+            i = m.end()
         elif m := SWIFT_STRING_OPEN.match(line, i):
             ctx.append(("mstr" if m.group(2) == '"""' else "str", len(m.group(1))))
             i = m.end()
         else:
+            slash = slash or line[i] == "/"
             if kind == "interp" and line[i] in "()":
                 if line[i] == ")" and not depth:
                     ctx.pop()
                 else:
                     ctx[-1] = ("interp", depth + (1 if line[i] == "(" else -1))
             i += 1
-    if any(kind == "str" for kind, _ in ctx):
-        raise ValueError("single-line string literal not closed on its line")
+    if any(kind in ("str", "regex") for kind, _ in ctx):
+        raise ValueError("single-line literal not closed on its line")
+    if suspect is not None and len(ctx) > suspect:
+        raise ValueError("block comment after a bare / left open: maybe inside a regex literal")
 
 
 def _ios_not_shipped_guarded(lines, idx) -> bool:

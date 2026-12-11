@@ -1346,7 +1346,13 @@ class SnippetTest(unittest.TestCase):
                      f"/* outer\n/* inner */\n#if DEBUG\n*/\n{line}",
                      f"// #if DEBUG\n{line}",
                      f"let a = 1 // #if DEBUG\n{line}",
-                     f'let s = "abc\n#if DEBUG\n{line}#endif\n'):
+                     f'let s = "abc\n#if DEBUG\n{line}#endif\n',
+                     f"#if DEBUG\nlet r = #/a /* b/#\n#endif\n{line}",
+                     f"#if DEBUG\nlet r = ##/a /* b/##\n#endif\n{line}",
+                     f"#if DEBUG\nlet r = #/\na /* b\n/#\n#endif\n{line}",
+                     f"#if DEBUG\nlet r = #/a /* b\n#endif\n{line}",
+                     f"#if DEBUG\nlet r = /x\\/*/\n#endif\n{line}",
+                     f"#if DEBUG\nlet r = /a/ ; let b = 1 /* note\n#endif\n*/\n{line}"):
             with self.subTest(code=code):
                 self.assertEqual(self.ios_guard(code), "finding")
 
@@ -1362,7 +1368,13 @@ class SnippetTest(unittest.TestCase):
                      f'let s = #"\\"#\n#if DEBUG\n{line}#endif\n',
                      f'let s = """\n\\(f(\n"/*"))\n"""\n#if DEBUG\n{line}#endif\n',
                      f"#if DEBUG\n/*\n#endif\n*/\n{line}#endif\n",
-                     f'#if DEBUG\nlet s = """\n#else\n"""\n{line}#endif\n'):
+                     f'#if DEBUG\nlet s = """\n#else\n"""\n{line}#endif\n',
+                     f"#if DEBUG\n/*\n#endif\n*/\nlet a = 1 /* x */ / 2\n{line}#endif\n",
+                     f"#if DEBUG\nlet r = #/a+b/#\n{line}#endif\n",
+                     f"#if DEBUG\nlet r = #/\na+ # comment\n/#\n{line}#endif\n",
+                     f"#if DEBUG\nlet r = #/a/*b/#\n{line}#endif\n",
+                     f'#if DEBUG\nlet r = #/a\\/#"/#\n{line}#endif\n',
+                     f"let k = \\Foo.bar\n#if DEBUG\n{line}#endif\n"):
             with self.subTest(code=code):
                 self.assertEqual(self.ios_guard(code), "pass")
 
