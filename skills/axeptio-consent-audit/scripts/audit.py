@@ -25,7 +25,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 4, "AND-02": 2}
+REVISION: dict[str, int] = {"AUTH-04": 5, "AND-02": 2}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -330,15 +330,168 @@ def c_auth03(c: Ctx):
     c.emit("AUTH-03", "finding" if hits else "pass", hits)
 
 
-def _ios_debug_guarded(lines, idx) -> bool:
-    depth_debug = False
+NOT_SHIPPED_CONDITIONS = (
+    "DEBUG",  # set by Xcode in SWIFT_ACTIVE_COMPILATION_CONDITIONS for the Debug configuration only
+    "targetEnvironment(simulator)",  # App Store and TestFlight binaries are device builds
+)
+
+SWIFT_DIRECTIVE = re.compile(r"^\s*#(if|elseif|else|endif)\b(.*)")
+SWIFT_CONDITION_TOKEN = re.compile(r"\s*(&&|\|\||!|\(|\)|[A-Za-z_]\w*(?:\s*\([^()]*\))?)")
+
+
+def _not_shipped_condition(text: str) -> bool:
+    """The Swift #if condition is false in every shipped build: a listed term, an && with one, an || of only them.
+
+    Anything else, negations and unparsable text included, is not proven never-shipped, so it stays a finding.
+    """
+    text = re.sub(r"/\*.*?\*/|//.*", "", text).strip()
+    tokens, pos = [], 0
+    while pos < len(text):
+        m = SWIFT_CONDITION_TOKEN.match(text, pos)
+        if not m:
+            return False
+        tokens.append(re.sub(r"\s+", "", m.group(1)))
+        pos = m.end()
+    if not tokens:
+        return False
+    i = 0
+
+    def disjunction() -> bool:
+        nonlocal i
+        result = conjunction()
+        while i < len(tokens) and tokens[i] == "||":
+            i += 1
+            result = conjunction() and result
+        return result
+
+    def conjunction() -> bool:
+        nonlocal i
+        result = term()
+        while i < len(tokens) and tokens[i] == "&&":
+            i += 1
+            result = term() or result
+        return result
+
+    def term() -> bool:
+        nonlocal i
+        if i >= len(tokens) or tokens[i] in ("&&", "||", ")"):
+            raise ValueError("expected a term")
+        token = tokens[i]
+        i += 1
+        if token == "!":
+            term()
+            return False
+        if token == "(":
+            result = disjunction()
+            if i >= len(tokens) or tokens[i] != ")":
+                raise ValueError("unbalanced parenthesis")
+            i += 1
+            return result
+        return token in NOT_SHIPPED_CONDITIONS
+
+    try:
+        result = disjunction()
+    except (ValueError, RecursionError):  # unparsable or too deep: not proven never-shipped
+        return False
+    return result and i == len(tokens)
+
+
+SWIFT_STRING_OPEN = re.compile(r'(#*)("""|")')
+SWIFT_REGEX_OPEN = re.compile(r"(#+)/(\s*$)?")
+
+
+def _swift_lex_line(line: str, ctx: list[tuple[str, int]]) -> None:
+    """Advance ctx, the open Swift contexts, over one line: ("block", 0) a block comment (they nest), ("str", n) or
+    ("mstr", n) a single- or multi-line string literal with n raw-string hashes, ("regex", n) or ("mregex", n) a
+    single- or multi-line extended regex literal #/…/# with n hashes, ("interp", p) an interpolation with p open
+    parentheses. Raises ValueError when the state is unknown: a single-line literal left open at the end of the
+    line, or a block comment opened after a bare "/" on the same line (maybe a /…/ regex literal, maybe a
+    division) and still open at its end."""
+    i, slash, suspect = 0, False, None
+    while i < len(line):
+        kind, depth = ctx[-1] if ctx else ("code", 0)
+        if kind == "block":
+            step = line[i:i + 2]
+            if step == "/*":
+                ctx.append(("block", 0))
+            elif step == "*/":
+                ctx.pop()
+            i += 2 if step in ("/*", "*/") else 1
+        elif kind in ("regex", "mregex"):
+            if line[i] == "\\":
+                i += 2
+            elif line.startswith("/" + "#" * depth, i):
+                ctx.pop()
+                i += 1 + depth
+            else:
+                i += 1
+        elif kind in ("str", "mstr"):
+            hashes = "#" * depth
+            if line.startswith("\\" + hashes, i):
+                i += 1 + depth
+                if line.startswith("(", i):
+                    ctx.append(("interp", 0))
+                i += 1
+            elif line.startswith(('"""' if kind == "mstr" else '"') + hashes, i):
+                ctx.pop()
+                i += (3 if kind == "mstr" else 1) + depth
+            else:
+                i += 1
+        elif line.startswith("//", i):
+            break
+        elif line.startswith("/*", i):
+            if slash and suspect is None:
+                suspect = len(ctx)
+            ctx.append(("block", 0))
+            i += 2
+        elif m := SWIFT_REGEX_OPEN.match(line, i):
+            ctx.append(("regex" if m.group(2) is None else "mregex", len(m.group(1))))
+            i = m.end()
+        elif m := SWIFT_STRING_OPEN.match(line, i):
+            ctx.append(("mstr" if m.group(2) == '"""' else "str", len(m.group(1))))
+            i = m.end()
+        else:
+            slash = slash or line[i] == "/"
+            if kind == "interp" and line[i] in "()":
+                if line[i] == ")" and not depth:
+                    ctx.pop()
+                else:
+                    ctx[-1] = ("interp", depth + (1 if line[i] == "(" else -1))
+            i += 1
+    if any(kind in ("str", "regex") for kind, _ in ctx):
+        raise ValueError("single-line literal not closed on its line")
+    if suspect is not None and len(ctx) > suspect:
+        raise ValueError("block comment after a bare / left open: maybe inside a regex literal")
+
+
+def _ios_not_shipped_guarded(lines, idx) -> bool:
+    """Line idx sits in an #if branch whose condition is never true in a shipped build, at any nesting depth.
+
+    One stack entry per open #if: whether its current branch is never shipped. An #elseif branch is never shipped
+    when its own condition is (it is an && with the negated earlier ones); an #else branch never is. A directive
+    counts only at the start of a line outside any block comment or multi-line string; when the lexer cannot tell
+    (a single-line string left open), nothing is exempt.
+    """
+    stack: list[bool] = []
+    ctx: list[tuple[str, int]] = []
     for line in lines[:idx]:
-        s = line.strip()
-        if s.startswith("#if") and "DEBUG" in s and "!DEBUG" not in s:
-            depth_debug = True
-        elif s.startswith("#else") or s.startswith("#endif"):
-            depth_debug = False
-    return depth_debug
+        m = None if ctx else SWIFT_DIRECTIVE.match(line)
+        try:
+            _swift_lex_line(line, ctx)
+        except ValueError:
+            return False
+        if not m:
+            continue
+        keyword, condition = m.groups()
+        if keyword == "if":
+            stack.append(_not_shipped_condition(condition))
+        elif stack and keyword == "elseif":
+            stack[-1] = _not_shipped_condition(condition)
+        elif stack and keyword == "else":
+            stack[-1] = False
+        elif stack and keyword == "endif":
+            stack.pop()
+    return any(stack)
 
 
 NOT_SHIPPED_SOURCE_SETS = (
@@ -923,7 +1076,7 @@ def c_auth04(c: Ctx):
     swift = c.repo.grep(r"(environment|AxeptioEnvironment)[^\n]*\.staging\b|staging-api\.axeptio\.tech", {".swift"})
     targets = _ios_targets(c.repo) if swift else {}
     for rel, n, line in swift:
-        if not _ios_debug_guarded(c.repo.files[rel], n - 1) and not _ios_test_only(targets, rel):
+        if not _ios_not_shipped_guarded(c.repo.files[rel], n - 1) and not _ios_test_only(targets, rel):
             hits.append((rel, n, line))
     c.emit("AUTH-04", "finding" if hits else "pass", hits)
 
