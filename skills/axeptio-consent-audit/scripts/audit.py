@@ -31,6 +31,9 @@ REVISION: dict[str, int] = {"AUTH-04": 6, "AND-02": 2}
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
 XCODE_SCHEME = ".xcscheme"  # kept apart in Repo.schemes: read for AUTH-04's shipped configuration only
+# Where Xcode stores schemes: shared or per-user, in a project or a workspace bundle.
+XCODE_SCHEME_PATH = re.compile(
+    r"(?:.*/)?[^/]+\.(?:xcodeproj|xcworkspace)/(?:xcshareddata|xcuserdata/[^/]+\.xcuserdatad)/xcschemes/[^/]+\.xcscheme")
 SKIP_DIRS = {".git", "build", ".gradle", "Pods", "node_modules", ".build", "DerivedData", ".idea"}
 MAX_BYTES = 1_000_000
 
@@ -86,9 +89,9 @@ class Repo:
             rel = p.relative_to(root)
             if any(part in SKIP_DIRS for part in rel.parts) or not p.is_file():
                 continue
-            scheme = p.suffix == XCODE_SCHEME
-            if p.suffix not in SOURCE | BUILD and not (scheme and rel.parent.name == "xcschemes"):
-                continue  # a .xcscheme is a scheme only in an xcschemes folder (xcshareddata or xcuserdata)
+            scheme = p.suffix == XCODE_SCHEME and XCODE_SCHEME_PATH.fullmatch(rel.as_posix()) is not None
+            if p.suffix not in SOURCE | BUILD and not scheme:
+                continue  # a .xcscheme elsewhere is not an Xcode scheme
             if p.stat().st_size > MAX_BYTES:
                 self.unread.add(rel.as_posix())
                 continue

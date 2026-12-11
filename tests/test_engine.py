@@ -1793,6 +1793,22 @@ class SnippetTest(unittest.TestCase):
         stray = {"Docs/notes.xcscheme": "not xml", self.SCHEMES + "App.xcscheme": self.scheme("AppStore")}
         self.assertEqual(self.shipped(targets=targets, project=project, files=stray), "pass")
 
+    def test_auth04_ios_xcschemes_folder_outside_an_xcode_bundle_is_not_a_scheme(self):
+        targets = [("App", self.APP, {"Debug": {}, "Release": {self.COND: "STAGING"}, "AppStore": {}})]
+        project = {"Debug": {}, "Release": {}, "AppStore": {}}
+        for rel in ("Docs/xcschemes/notes.xcscheme", "Docs/xcshareddata/xcschemes/notes.xcscheme",
+                    "Docs/xcuserdata/dev.xcuserdatad/xcschemes/notes.xcscheme",
+                    "App.xcodeproj/xcschemes/notes.xcscheme", "App.xcodeproj/xcuserdata/xcschemes/notes.xcscheme",
+                    "App.xcodeproj/other/xcschemes/notes.xcscheme"):
+            with self.subTest(rel=rel):
+                files = {rel: self.scheme("AppStore")}
+                self.assertEqual(self.shipped(targets=targets, project=project, files=files), "finding")
+        for rel in ("ios/App.xcodeproj/xcshareddata/xcschemes/App.xcscheme",
+                    "ios/App.xcworkspace/xcuserdata/dev.xcuserdatad/xcschemes/App.xcscheme"):
+            with self.subTest(rel=rel):
+                files = {rel: self.scheme("AppStore")}
+                self.assertEqual(self.shipped(targets=targets, project=project, files=files), "pass")
+
     def test_auth04_ios_user_scheme_archiving_release_changes_nothing(self):
         user = {self.USER_SCHEMES + "App.xcscheme": self.scheme("Release")}
         self.assertEqual(self.shipped(targets=[self.app("FOO")], files=user), "pass")
