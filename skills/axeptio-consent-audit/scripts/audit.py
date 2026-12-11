@@ -368,15 +368,6 @@ KMP_TARGETS = (
 
 DEFAULT_BUILD_TYPES = ("debug", "release")  # created by the Android Gradle plugin in every module
 
-GRADLE_NOISE = re.compile(r'"""[\s\S]*?"""|"(?:\\.|[^"\\\n])*"|\'(?:\\.|[^\'\\\n])*\'|//[^\n]*|/\*[\s\S]*?\*/')
-GRADLE_ENTRY = re.compile(r"(?:\b(?:create|getByName|register|maybeCreate)\s*\(\s*[\"'](\w+)[\"']\s*\)|\b(\w+))\s*\{")
-DEBUGGABLE = re.compile(r"\b(?:isDebuggable|debuggable)\s*(?:=\s*|\(\s*|\s+)(true|false)\b")
-INIT_WITH_DEBUG = re.compile(r"\binitWith\s*\(?\s*(?:buildTypes\s*\.\s*)?(?:getByName\s*\(\s*[\"']debug[\"']\s*\)|debug\b)")
-FLAVOR_DIMENSIONS = re.compile(r"\bflavorDimensions\b[^\n]*")
-DIMENSION = re.compile(r"\b(?:dimension|setDimension)\s*(?:=\s*|\(\s*|\s+)[\"'](\w+)[\"']")
-KMP_TARGET = re.compile(rf"\b({'|'.join(KMP_TARGETS)})\s*(?:\(\s*(?:[\"'](\w+)[\"'])?|\{{)")
-KMP_TEST_INTERMEDIATE = re.compile(r"\bval\s+(\w+)\s+by\s+(?:creating|getting)\s*\{|\b(?:create|getByName|register)\s*\(\s*[\"'](\w+)[\"']\s*\)\s*\{")
-
 
 def _source_set(rel: str) -> tuple[str, str] | None:
     """(module directory, source set) of a file under <module>/src/<source set>/, else None."""
@@ -392,94 +383,212 @@ def _not_shipped(rel: str) -> bool:
     return bool(found) and any(fnmatch.fnmatchcase(found[1], p) for p in NOT_SHIPPED_SOURCE_SETS + KMP_TEST_SOURCE_SETS)
 
 
-def _block_end(code: str, open_at: int) -> int:
-    """Index just past the brace that closes the one at open_at (end of text if unbalanced)."""
-    depth = 0
-    for i in range(open_at, len(code)):
-        depth += {"{": 1, "}": -1}.get(code[i], 0)
-        if depth == 0:
-            return i + 1
-    return len(code)
+GRADLE_QUOTES = (
+    '"""',  # Kotlin raw string / Groovy GString, may span lines
+    "'''",  # Groovy triple-single-quoted string, may span lines
+    '"',  # string with escapes and ${…} templates
+    "'",  # Groovy string or Kotlin char literal
+)
+GRADLE_CLOSERS = {")": "(", "]": "[", "}": "{"}
+CONTAINER_CALLS = (
+    "all", "configureEach", "whenObjectAdded",  # a block applied to every entry: per-entry values unknown
+    "each", "forEach", "matching", "withType",  # iterate or filter entries: not an entry name
+    "apply", "also", "run", "with", "let",  # scope functions: the receiver is not an entry name
+)
+GRADLE_ENTRY = re.compile(r"(?:\b(?:create|getByName|register|maybeCreate)\s*\(\s*[\"'](\w+)[\"']\s*\)|\b(\w+))\s*\{")
+DEBUGGABLE = re.compile(r"\b(?:isDebuggable|debuggable)\s*(?:=\s*|\(\s*|\s+)(true|false)\b")
+INIT_WITH_DEBUG = re.compile(r"\binitWith\s*\(?\s*(?:buildTypes\s*\.\s*)?(?:getByName\s*\(\s*[\"']debug[\"']\s*\)|debug\b)")
+FLAVOR_DIMENSIONS = re.compile(r"\bflavorDimensions\b[^\n]*")
+QUOTED_NAME = re.compile(r"[\"'](\w+)[\"']")
+DIMENSION = re.compile(r"\b(?:dimension|setDimension)\s*(?:=\s*|\(\s*|\s+)[\"'](\w+)[\"']")
+KMP_TARGET = re.compile(rf"\b({'|'.join(KMP_TARGETS)})\s*(?:\(\s*(?:[\"'](\w+)[\"'])?|\{{)")
+KMP_TEST_INTERMEDIATE = re.compile(r"\bval\s+(\w+)\s+by\s+(?:creating|getting)\s*\{|\b(?:create|getByName|register)\s*\(\s*[\"'](\w+)[\"']\s*\)\s*\{")
+WHITESPACE = re.compile(r"[\s;]*")
+
+
+def _comment_end(text: str, at: int, nested: bool) -> int:
+    """Index just past the block comment opened at `at`, or -1 when it never closes. Kotlin nests them, Groovy does not."""
+    depth, i = 0, at
+    while i < len(text):
+        if text.startswith("/*", i) and (nested or depth == 0):
+            depth, i = depth + 1, i + 2
+        elif text.startswith("*/", i):
+            depth, i = depth - 1, i + 2
+            if depth == 0:
+                return i
+        else:
+            i += 1
+    return -1
 
 
 @dataclass(frozen=True)
 class GradleText:
-    """Two same-length views of a build file, so a match found in one is located in the other.
+    """A build file read once by a lexer into two same-length views.
 
-    `code` blanks comments and string contents: only code is left, for structure and properties.
-    `names` blanks comments and braces inside strings: quoted DSL names such as create("qa") stay readable.
+    `code` keeps only code: comments and string contents are blanked; the quotes of a string written in code stay,
+    so a quoted name is known to start in code. `names` blanks comments and string braces only, so quoted DSL
+    names such as create("qa") stay readable. `close` maps each opening code delimiter to its closing one.
     """
     names: str
     code: str
+    close: dict[int, int]
 
     @classmethod
-    def parse(cls, text: str) -> GradleText:
-        def blank(s):
-            return re.sub(r"[^\n]", " ", s)
+    def parse(cls, text: str, nested_comments: bool) -> GradleText | None:
+        """None when the file cannot be read: an unterminated comment or string, or unbalanced or out-of-order delimiters."""
+        names, code = list(text), list(text)
+        close, stack, modes = {}, [], []  # modes: ["str", quote] or ["tmpl", depth] while inside a string
 
-        def keep(m):
-            token = m.group()
-            return blank(token) if token.startswith(("//", "/*")) else re.sub(r"[{}]", " ", token)
+        def blank(a, b, keep):
+            for k in range(a, min(b, len(text))):
+                if text[k] != "\n":
+                    code[k] = " "
+                    if not keep or text[k] in "{}":
+                        names[k] = " "
 
-        def drop(m):
-            return blank(m.group())
+        i = 0
+        while i < len(text):
+            if modes and modes[-1][0] == "str":
+                quote = modes[-1][1]
+                if text.startswith(quote, i):
+                    if len(modes) > 1:
+                        blank(i, i + len(quote), True)
+                    modes.pop()
+                    i += len(quote)
+                elif text[i] == "\\" and quote != '"""':
+                    blank(i, i + 2, True)
+                    i += 2
+                elif text.startswith("${", i) and quote[0] == '"':
+                    blank(i, i + 2, True)
+                    modes.append(["tmpl", 0])
+                    i += 2
+                elif text[i] == "\n" and len(quote) == 1:
+                    return None
+                else:
+                    blank(i, i + 1, True)
+                    i += 1
+                continue
+            if text.startswith("//", i):
+                end = text.find("\n", i)
+                end = len(text) if end < 0 else end
+                blank(i, end, False)
+                i = end
+                continue
+            if text.startswith("/*", i):
+                end = _comment_end(text, i, nested_comments)
+                if end < 0:
+                    return None
+                blank(i, end, False)
+                i = end
+                continue
+            quote = next((q for q in GRADLE_QUOTES if text.startswith(q, i)), None)
+            if quote:
+                if modes:
+                    blank(i, i + len(quote), True)
+                modes.append(["str", quote])
+                i += len(quote)
+                continue
+            ch = text[i]
+            if modes:  # code of a ${…} template: part of the string around it
+                blank(i, i + 1, True)
+                if ch == "{":
+                    modes[-1][1] += 1
+                elif ch == "}" and modes[-1][1]:
+                    modes[-1][1] -= 1
+                elif ch == "}":
+                    modes.pop()
+            elif ch in "([{":
+                stack.append(i)
+            elif ch in GRADLE_CLOSERS:
+                if not stack or text[stack[-1]] != GRADLE_CLOSERS[ch]:
+                    return None
+                close[stack.pop()] = i
+            i += 1
+        if stack or modes:
+            return None
+        return cls("".join(names), "".join(code), close)
 
-        return cls(GRADLE_NOISE.sub(keep, text), GRADLE_NOISE.sub(drop, text))
-
-    def balanced(self) -> bool:
-        """Every code brace closes in order."""
-        depth = 0
-        for ch in self.code:
-            depth += {"{": 1, "}": -1}.get(ch, 0)
-            if depth < 0:
-                return False
-        return depth == 0
-
-    def __getitem__(self, span: slice) -> GradleText:
-        return GradleText(self.names[span], self.code[span])
-
-    @staticmethod
-    def join(parts: list[GradleText]) -> GradleText:
-        return GradleText("\n".join(p.names for p in parts), "\n".join(p.code for p in parts))
-
-    def finditer(self, rx: re.Pattern, at: int = 0):
-        """Matches in `names` that start in code, never inside a string literal."""
-        for m in rx.finditer(self.names, at):
+    def finditer(self, rx: re.Pattern, pos: int = 0, endpos: int | None = None):
+        """Matches in `names` that start in code, never inside a string or a comment."""
+        for m in rx.finditer(self.names, pos, len(self.names) if endpos is None else endpos):
             if self.code[m.start()] == self.names[m.start()]:
                 yield m
 
-    def search(self, rx: re.Pattern, at: int = 0):
-        return next(self.finditer(rx, at), None)
+
+Span = tuple[int, int]
 
 
-def _blocks(g: GradleText, name: str) -> list[GradleText]:
-    """Bodies of every `name { … }` block."""
-    return [g[m.end():_block_end(g.code, m.end() - 1) - 1] for m in re.finditer(rf"\b{name}\s*\{{", g.code)]
-
-
-def _entries(body: GradleText) -> list[tuple[str, GradleText]]:
-    """(name, body) of each top-level entry of a Gradle container: `qa {`, `create("qa") {`, `getByName("qa") {`."""
-    found, at = [], 0
-    while (m := body.search(GRADLE_ENTRY, at)):
-        end = _block_end(body.code, m.end() - 1)
-        found.append((m.group(1) or m.group(2), body[m.end():end - 1]))
-        at = end
+def _blocks(g: GradleText, name: str, span: Span) -> list[tuple[int, Span]]:
+    """(opener index, body span) of each outermost `name { … }` block in span."""
+    found, (at, end) = [], span
+    rx = re.compile(rf"\b{name}\s*\{{")
+    while (m := rx.search(g.code, at, end)):
+        body = (m.end(), g.close[m.end() - 1])
+        found.append((m.start(), body))
+        at = body[1] + 1
     return found
+
+
+def _top_level(g: GradleText, span: Span) -> list[Span]:
+    """Parts of a block body outside its nested blocks: statements that always run."""
+    parts, (at, end) = [], span
+    while (brace := g.code.find("{", at, end)) >= 0:
+        parts.append((at, brace))
+        at = g.close[brace] + 1
+    return parts + [(at, end)]
+
+
+def _entries(g: GradleText, span: Span) -> list[tuple[str, Span]] | None:
+    """(name, body) of each entry of a Gradle container body; None when it holds anything else."""
+    found, (at, end) = [], span
+    while (at := WHITESPACE.match(g.code, at, end).end()) < end:
+        m = GRADLE_ENTRY.match(g.names, at, end)
+        if not m or m.group(2) in CONTAINER_CALLS:
+            return None
+        body = (m.end(), g.close[m.end() - 1])
+        found.append((m.group(1) or m.group(2), body))
+        at = body[1] + 1
+    return found
+
+
+def _container(g: GradleText, androids: list[Span], name: str) -> list[tuple[str, Span]] | None:
+    """Entries of every `name { }` block in android { }; None when unreadable or when `name` is also used elsewhere."""
+    blocks = [b for span in androids for b in _blocks(g, name, span)]
+    for m in re.finditer(rf"\b{name}\b", g.code):
+        if all(m.start() != opener and not body[0] <= m.start() < body[1] for opener, body in blocks):
+            return None
+    entries = []
+    for _, body in blocks:
+        found = _entries(g, body)
+        if found is None:
+            return None
+        entries += found
+    return entries
+
+
+def _debuggable(g: GradleText, body: Span, value: bool, types: dict[str, bool]) -> bool:
+    """`value` after the block's own statements, in file order: isDebuggable/debuggable, or initWith(debug)."""
+    events = []
+    for s, e in _top_level(g, body):
+        events += [(m.start(), m.group(1) == "true") for m in DEBUGGABLE.finditer(g.code, s, e)]
+        events += [(m.start(), types.get("debug", True)) for m in g.finditer(INIT_WITH_DEBUG, s, e)]
+    return max(events)[1] if events else value
 
 
 def _camel(*names: str) -> str:
     return names[0] + "".join(n[:1].upper() + n[1:] for n in names[1:])
 
 
-def _flavour_combinations(android: GradleText) -> list[str] | None:
-    """Every full flavour combination in flavorDimensions order; [""] without flavours; None when unreadable."""
-    flavours = [(name, body.search(DIMENSION)) for block in _blocks(android, "productFlavors") for name, body in _entries(block)]
+def _flavour_combinations(g: GradleText, androids: list[Span], flavours: list[tuple[str, Span]]) -> list[str] | None:
+    """Every full flavour combination in flavorDimensions order; [""] without flavours; None when unresolved."""
     if not flavours:
-        return None if re.search(r"\bproductFlavors\b", android.code) else [""]
-    dims = [d for m in android.finditer(FLAVOR_DIMENSIONS) for d in re.findall(r"[\"'](\w+)[\"']", m.group())]
+        return [""]
+    dims = [q.group(1) for span in androids for m in g.finditer(FLAVOR_DIMENSIONS, *span)
+            for q in g.finditer(QUOTED_NAME, m.start(), m.end())]
     by_dim: dict[str, list[str]] = {d: [] for d in dims}
-    for name, dim in flavours:
-        key = dim.group(1) if dim else (dims[0] if len(dims) == 1 else None)
+    for name, body in flavours:
+        found = [m.group(1) for s, e in _top_level(g, body) for m in g.finditer(DIMENSION, s, e)]
+        key = found[-1] if found else (dims[0] if len(dims) == 1 else None)
         if key not in by_dim:
             return None
         by_dim[key].append(name)
@@ -492,23 +601,22 @@ def _flavour_combinations(android: GradleText) -> list[str] | None:
 
 
 def _android_not_shipped(g: GradleText) -> set[str]:
-    """Source sets the module's own android { } block declares as never published."""
-    android = GradleText.join(_blocks(g, "android"))
-    types = {}
-    for block in _blocks(android, "buildTypes"):
-        for name, body in _entries(block):
-            explicit = DEBUGGABLE.findall(body.code)
-            types[name] = explicit[-1] == "true" if explicit else bool(body.search(INIT_WITH_DEBUG))
-    debuggable = {t for t, d in types.items() if d}
-    excluded = set(debuggable)
-    combos = _flavour_combinations(android)
+    """Source sets the module's own android { } block declares as never published; empty when anything is unresolved."""
+    androids = [body for _, body in _blocks(g, "android", (0, len(g.code)))]
+    declared, flavours = _container(g, androids, "buildTypes"), _container(g, androids, "productFlavors")
+    if declared is None or flavours is None:
+        return set()
+    types: dict[str, bool] = {}
+    for name, body in declared:
+        types[name] = _debuggable(g, body, types.get(name, name == "debug"), types)
+    combos = _flavour_combinations(g, androids, flavours)
     if combos is None:
-        return excluded
+        return set()
+    debuggable = {t for t, d in types.items() if d}
     all_types = set(types) | set(DEFAULT_BUILD_TYPES)
     variants = {t: {_camel(c, t) if c else t for c in combos} for t in all_types}
-    excluded |= {v for t in debuggable for v in variants[t]}
-    flavours = {f for block in _blocks(android, "productFlavors") for f, _ in _entries(block)}
-    shipped = flavours | set(combos) | all_types | {v for vs in variants.values() for v in vs}
+    excluded = debuggable | {v for t in debuggable for v in variants[t]}
+    shipped = {f for f, _ in flavours} | set(combos) | all_types | {v for vs in variants.values() for v in vs}
     tests = {_camel("test", v) for t in all_types for v in variants[t]}
     return excluded | (tests - shipped)
 
@@ -516,21 +624,21 @@ def _android_not_shipped(g: GradleText) -> set[str]:
 def _kmp_not_shipped(g: GradleText) -> set[str]:
     """<target>Test of each target declared in kotlin { }, and test intermediates that dependsOn(commonTest)."""
     excluded = set()
-    for kotlin in _blocks(g, "kotlin"):
-        excluded |= {(m.group(2) or m.group(1)) + "Test" for m in kotlin.finditer(KMP_TARGET)}
-        for m in kotlin.finditer(KMP_TEST_INTERMEDIATE):
-            body = kotlin.code[m.end():_block_end(kotlin.code, m.end() - 1)]
-            if re.search(r"\bdependsOn\s*\(\s*commonTest\b", body):
+    for _, (s, e) in _blocks(g, "kotlin", (0, len(g.code))):
+        excluded |= {(m.group(2) or m.group(1)) + "Test" for m in g.finditer(KMP_TARGET, s, e)}
+        for m in g.finditer(KMP_TEST_INTERMEDIATE, s, e):
+            if re.search(r"\bdependsOn\s*\(\s*commonTest\b", g.code[m.end():g.close[m.end() - 1]]):
                 excluded.add(m.group(1) or m.group(2))
     return excluded
 
 
 def _declared_not_shipped(repo: Repo, module: str) -> set[str]:
-    """Extra not-shipped source sets read from the module's build file only; empty when there is none."""
+    """Extra not-shipped source sets read from the module's build file only; empty when it is missing or unreadable."""
     prefix = f"{module}/" if module else ""
-    g = GradleText.parse(repo.text(f"{prefix}build.gradle.kts") or repo.text(f"{prefix}build.gradle"))
-    if not g.balanced():
-        return set()  # unbalanced braces: misread or broken file, so its blocks cannot be trusted
+    rel = f"{prefix}build.gradle.kts" if f"{prefix}build.gradle.kts" in repo.files else f"{prefix}build.gradle"
+    g = GradleText.parse(repo.text(rel), nested_comments=rel.endswith(".kts"))
+    if g is None:
+        return set()  # unterminated or unbalanced: blocks cannot be trusted
     return _android_not_shipped(g) | _kmp_not_shipped(g)
 
 

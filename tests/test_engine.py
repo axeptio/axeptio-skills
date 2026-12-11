@@ -1402,9 +1402,90 @@ class SnippetTest(unittest.TestCase):
     def test_auth04_unbalanced_build_file_is_unreadable(self):
         unterminated = 'android {\n    buildTypes {\n        create("qa") { isDebuggable = true }\n    }\n// end\n'
         self.assertEqual(self.auth04_in(unterminated, ("qa",)), {"qa": "finding"})
-        nested = ('android { buildTypes {\n    /* off /* nested */ create("beta") { */\n'
-                  '    create("qa") { isDebuggable = true }\n} }\nkotlin { jvm() }\n')
-        self.assertEqual(self.auth04_in(nested, ("qa", "jvmTest")), {"qa": "finding", "jvmTest": "finding"})
+        groovy_nested = ('android { buildTypes {\n    /* off /* Groovy comments do not nest */ beta { */\n'
+                         '    qa { debuggable true }\n} }\nkotlin { jvm() }\n')
+        self.assertEqual(self.auth04_in(groovy_nested, ("qa", "jvmTest"), build_file="app/build.gradle"),
+                         {"qa": "finding", "jvmTest": "finding"})
+        mismatched = 'android { buildTypes { qa { debuggable true; foo(] } } }\n'
+        self.assertEqual(self.auth04_in(mismatched, ("qa",), build_file="app/build.gradle"), {"qa": "finding"})
+        head = 'val s = "open string\nval t = "\n'
+        self.assertEqual(self.auth04_in(head + 'android { buildTypes { create("qa") { isDebuggable = true } } }\n', ("qa",)),
+                         {"qa": "finding"})
+        for tail in ("/* open comment\n", 'val s = "open string\n', "val c = '''open\n"):
+            with self.subTest(tail=tail):
+                build = 'android { buildTypes { create("qa") { isDebuggable = true } } }\n' + tail
+                self.assertEqual(self.auth04_in(build, ("qa",)), {"qa": "finding"})
+
+    def test_auth04_deep_nesting_does_not_crash(self):
+        deep = 'android { buildTypes { create("qa") { isDebuggable = true } } }\nval x = ' + "{" * 20000 + "}" * 20000 + "\n"
+        self.assertEqual(self.auth04_in(deep, ("qa",)), {"qa": "pass"})
+        self.assertEqual(self.auth04_in(deep + "{\n", ("qa",)), {"qa": "finding"})
+
+    def test_auth04_kotlin_nested_comments_are_comments(self):
+        kts = ('android { buildTypes {\n    /* off /* nested */ create("beta") { isDebuggable = true } */\n'
+               '    create("qa") { isDebuggable = true }\n} }\n')
+        self.assertEqual(self.auth04_in(kts, ("beta", "qa")), {"beta": "finding", "qa": "pass"})
+        groovy = "android { buildTypes {\n    /* a /* b */ qa { debuggable true }\n} }\n"
+        self.assertEqual(self.auth04_in(groovy, ("qa",), build_file="app/build.gradle"), {"qa": "pass"})
+
+    def test_auth04_groovy_triple_single_quoted_string_is_text(self):
+        groovy = "android { buildTypes {\n    qa { buildConfigField 'String', 'NOTE', '''it's debuggable true''' }\n} }\n"
+        self.assertEqual(self.auth04_in(groovy, ("qa",), build_file="app/build.gradle"), {"qa": "finding"})
+        multiline = "android { buildTypes {\n    qa { debuggable true; buildConfigField 'String', 'N', '''a\n{''' }\n} }\n"
+        self.assertEqual(self.auth04_in(multiline, ("qa",), build_file="app/build.gradle"), {"qa": "pass"})
+
+    def test_auth04_string_templates_with_quotes_and_braces_are_text(self):
+        kts = ('android { buildTypes {\n'
+               '    create("beta") { buildConfigField("String", "A", "\\"${if (ci) "}" else "{"}\\"") }\n'
+               '    create("qa") { isDebuggable = true; buildConfigField("String", "B", "${map["k"]}") }\n} }\n')
+        self.assertEqual(self.auth04_in(kts, ("beta", "qa")), {"beta": "finding", "qa": "pass"})
+
+    def test_auth04_unreadable_flavours_exclude_nothing(self):
+        build = "android {\n    productFlavors {\n        free {}\n    }\n    buildTypes { qa { debuggable true } }\n}\n"
+        self.assertEqual(self.auth04_in(build, ("qa", "freeQa"), build_file="app/build.gradle"),
+                         {"qa": "finding", "freeQa": "finding"})
+        empty_dimension = ('android {\n    flavorDimensions "tier", "env"\n    productFlavors { free { dimension "tier" } }\n'
+                           '    buildTypes { qa { debuggable true } }\n}\n')
+        self.assertEqual(self.auth04_in(empty_dimension, ("qa",), build_file="app/build.gradle"), {"qa": "finding"})
+        unreadable_types = ('android {\n    flavorDimensions "store"\n    productFlavors { free { dimension "store" } }\n'
+                            '    buildTypes { all { minifyEnabled true } }\n}\n')
+        self.assertEqual(self.auth04_in(unreadable_types, ("testFreeRelease",), build_file="app/build.gradle"),
+                         {"testFreeRelease": "finding"})
+
+    def test_auth04_single_dimension_is_the_default_dimension(self):
+        build = 'android {\n    flavorDimensions "store"\n    productFlavors { free {} }\n    buildTypes { qa { debuggable true } }\n}\n'
+        self.assertEqual(self.auth04_in(build, ("freeQa",), build_file="app/build.gradle"), {"freeQa": "pass"})
+
+    def test_auth04_unknown_container_content_makes_build_types_unreadable(self):
+        for other in ("configureEach { isDebuggable = false }", "all { isDebuggable = false }",
+                      'named("qa") { isDebuggable = false }', 'println("types")'):
+            with self.subTest(other=other):
+                build = f'android {{ buildTypes {{\n    create("qa") {{ isDebuggable = true }}\n    {other}\n}} }}\n'
+                self.assertEqual(self.auth04_in(build, ("qa",)), {"qa": "finding"})
+        stray = ('android {\n    buildTypes { create("qa") { isDebuggable = true } }\n'
+                 '    buildTypes.getByName("qa").isDebuggable = false\n}\n')
+        self.assertEqual(self.auth04_in(stray, ("qa",)), {"qa": "finding"})
+        flavours = ('android {\n    flavorDimensions += "tier"\n    productFlavors { create("free") { dimension = "tier" } }\n'
+                    '    productFlavors.create("paid") { dimension = "tier" }\n    buildTypes { create("qa") { isDebuggable = true } }\n}\n')
+        self.assertEqual(self.auth04_in(flavours, ("qa", "freeQa")), {"qa": "finding", "freeQa": "finding"})
+
+    def test_auth04_debuggable_counts_only_as_a_direct_statement_of_the_type(self):
+        build = 'android { buildTypes {\n    create("qa") {\n        if (ci) { isDebuggable = true }\n    }\n} }\n'
+        self.assertEqual(self.auth04_in(build, ("qa",)), {"qa": "finding"})
+
+    def test_auth04_build_type_settings_apply_in_file_order(self):
+        cases = {
+            "initWith copies a non-debuggable debug": (
+                'getByName("debug") { isDebuggable = false }\n    create("qa") { initWith(getByName("debug")) }', "finding"),
+            "later block sets false": ('create("qa") { isDebuggable = true }\n    getByName("qa") { isDebuggable = false }', "finding"),
+            "later block without the property keeps true": ('create("qa") { isDebuggable = true }\n    getByName("qa") { }', "pass"),
+            "initWith copies a declared debug that keeps its default": (
+                'getByName("debug") { isMinifyEnabled = false }\n    create("qa") { initWith(getByName("debug")) }', "pass"),
+            "initWith after false": ('create("qa") {\n        isDebuggable = false\n        initWith(getByName("debug"))\n    }', "pass"),
+        }
+        for name, (types, want) in cases.items():
+            with self.subTest(case=name):
+                self.assertEqual(self.auth04_in(f"android {{ buildTypes {{\n    {types}\n}} }}\n", ("qa",)), {"qa": want})
 
     def test_auth04_build_types_outside_the_module_file_stay_findings(self):
         qa = 'android { buildTypes { create("qa") { isDebuggable = true } } }\n'
