@@ -359,50 +359,91 @@ def _not_shipped(rel: str) -> bool:
     return any(fnmatch.fnmatchcase(source_set, p) for p in NOT_SHIPPED_SOURCE_SETS)
 
 
-PLIST_TOKEN = re.compile(r'\s+|//[^\n]*|/\*.*?\*/|"((?:[^"\\]|\\.)*)"|((?:[^\s"=;,(){}/]|/(?![/*]))+)|([=;,(){}])', re.S)
+PLIST_TOKEN = re.compile(r"""
+    (?P<skip>\s+ | //[^\n]* | /\*.*?\*/)
+  | "(?P<string>(?:[^"\\]|\\.)*)"
+  | (?P<word>(?:[^\s"=;,(){}/] | /(?![/*]))+)
+  | (?P<punct>[=;,(){}])
+""", re.S | re.X)
+EOF_TOKEN = ("eof", None)
 
 
-def _plist(text: str):
-    """Parse an old-style (OpenStep) property list such as project.pbxproj; ValueError or IndexError when malformed."""
-    toks, pos = [], 0
+def _plist_tokens(text):
+    pos = 0
     while pos < len(text):
         m = PLIST_TOKEN.match(text, pos)
         if not m:
             raise ValueError(f"unexpected character at {pos}")
         pos = m.end()
-        if m.lastindex:
-            toks.append((m.lastindex == 3, m.group(m.lastindex)))
+        if m.lastgroup != "skip":
+            yield m.lastgroup, m.group(m.lastgroup)
 
-    def value(i):
-        punct, v = toks[i]
-        if not punct:
-            return v, i + 1
-        if v == "{":
-            d, i = {}, i + 1
-            while toks[i] != (True, "}"):
-                if toks[i][0] or toks[i + 1] != (True, "="):
-                    raise ValueError("expected key =")
-                d[toks[i][1]], i = value(i + 2)
-                if toks[i] != (True, ";"):
-                    raise ValueError("expected ;")
-                i += 1
-            return d, i + 1
-        if v == "(":
-            items, i = [], i + 1
-            while toks[i] != (True, ")"):
-                item, i = value(i)
-                items.append(item)
-                if toks[i] == (True, ","):
-                    i += 1
-                elif toks[i] != (True, ")"):
-                    raise ValueError("expected , or )")
-            return items, i + 1
-        raise ValueError(f"unexpected {v}")
 
-    root, end = value(0)
-    if end != len(toks):
-        raise ValueError("trailing tokens")
-    return root
+class _PlistParser:
+    def __init__(self, text):
+        self._toks = list(_plist_tokens(text))
+        self._i = 0
+
+    def parse(self):
+        root = self._value()
+        if (tok := self._next()) != EOF_TOKEN:
+            raise ValueError(f"trailing {tok}")
+        return root
+
+    def _peek(self):
+        return self._toks[self._i] if self._i < len(self._toks) else EOF_TOKEN
+
+    def _next(self):
+        tok = self._peek()
+        self._i += tok != EOF_TOKEN
+        return tok
+
+    def _expect(self, punct):
+        if (tok := self._next()) != ("punct", punct):
+            raise ValueError(f"expected {punct}, got {tok}")
+
+    def _value(self):
+        match self._next():
+            case ("string" | "word", v):
+                return v
+            case ("punct", "{"):
+                return self._dict()
+            case ("punct", "("):
+                return self._array()
+            case tok:
+                raise ValueError(f"unexpected {tok}")
+
+    def _dict(self):
+        d = {}
+        while True:
+            match self._next():
+                case ("punct", "}"):
+                    return d
+                case ("string" | "word", key):
+                    self._expect("=")
+                    d[key] = self._value()
+                    self._expect(";")
+                case tok:
+                    raise ValueError(f"expected key or }}, got {tok}")
+
+    def _array(self):
+        items = []
+        while self._peek() != ("punct", ")"):
+            items.append(self._value())
+            match self._next():
+                case ("punct", ","):
+                    pass
+                case ("punct", ")"):
+                    return items
+                case tok:
+                    raise ValueError(f"expected , or ), got {tok}")
+        self._next()
+        return items
+
+
+def _plist(text: str):
+    """Parse an old-style (OpenStep) property list such as project.pbxproj; ValueError when malformed."""
+    return _PlistParser(text).parse()
 
 
 TEST_PRODUCT_TYPES = {"com.apple.product-type.bundle.unit-test", "com.apple.product-type.bundle.ui-testing"}

@@ -1281,13 +1281,22 @@ class SnippetTest(unittest.TestCase):
                 self.assertEqual(self.ios_auth04(rel, project), f"finding:{rel}")
 
     def test_plist_parses_old_style_property_lists(self):
-        text = '// !$*UTF8*$!\n{ a = "x y"; /* c */ l = (b, "c/d", ); n = { k = v; }; }\n'
-        self.assertEqual(audit._plist(text), {"a": "x y", "l": ["b", "c/d"], "n": {"k": "v"}})
+        cases = {
+            '// !$*UTF8*$!\n{ a = "x y"; /* c */ l = (b, "c/d", ); n = { k = v; }; }\n':
+                {"a": "x y", "l": ["b", "c/d"], "n": {"k": "v"}},
+            "{ l = (b, c); }": {"l": ["b", "c"]},
+            "{ e = (); d = {}; }": {"e": [], "d": {}},
+            '{ "a b" = ";"; }': {"a b": ";"},
+        }
+        for text, expected in cases.items():
+            with self.subTest(text=text):
+                self.assertEqual(audit._plist(text), expected)
 
     def test_plist_rejects_malformed_text(self):
-        for text in ("{ a = b; } /* open", "{ a b; }", "{ a = b }", "{ a = ; }", "{ l = (b c); }", "{ a = b; } c", "{ a = b;"):
+        for text in ("{ a = b; } /* open", "{ a b; }", "{ a = b }", "{ a = ; }", "{ l = (b c); }", "{ a = b; } c",
+                     "{ a = b;", "{ l = (b,", "", '{ a = "b; }', "{ ; }", ")"):
             with self.subTest(text=text):
-                with self.assertRaises((ValueError, IndexError)):
+                with self.assertRaises(ValueError):
                     audit._plist(text)
 
     def test_auth04_revision_is_bumped(self):
