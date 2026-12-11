@@ -1399,6 +1399,13 @@ class SnippetTest(unittest.TestCase):
         kmp = 'kotlin {\n    iosArm64()\n    val docs = """jvm()"""\n}\n'
         self.assertEqual(self.auth04_in(kmp, ("jvmTest", "iosArm64Test")), {"jvmTest": "finding", "iosArm64Test": "pass"})
 
+    def test_auth04_unbalanced_build_file_is_unreadable(self):
+        unterminated = 'android {\n    buildTypes {\n        create("qa") { isDebuggable = true }\n    }\n// end\n'
+        self.assertEqual(self.auth04_in(unterminated, ("qa",)), {"qa": "finding"})
+        nested = ('android { buildTypes {\n    /* off /* nested */ create("beta") { */\n'
+                  '    create("qa") { isDebuggable = true }\n} }\nkotlin { jvm() }\n')
+        self.assertEqual(self.auth04_in(nested, ("qa", "jvmTest")), {"qa": "finding", "jvmTest": "finding"})
+
     def test_auth04_build_types_outside_the_module_file_stay_findings(self):
         qa = 'android { buildTypes { create("qa") { isDebuggable = true } } }\n'
         cases = {

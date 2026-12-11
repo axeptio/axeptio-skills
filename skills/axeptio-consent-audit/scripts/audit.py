@@ -426,6 +426,15 @@ class GradleText:
 
         return cls(GRADLE_NOISE.sub(keep, text), GRADLE_NOISE.sub(drop, text))
 
+    def balanced(self) -> bool:
+        """Every code brace closes in order."""
+        depth = 0
+        for ch in self.code:
+            depth += {"{": 1, "}": -1}.get(ch, 0)
+            if depth < 0:
+                return False
+        return depth == 0
+
     def __getitem__(self, span: slice) -> GradleText:
         return GradleText(self.names[span], self.code[span])
 
@@ -520,6 +529,8 @@ def _declared_not_shipped(repo: Repo, module: str) -> set[str]:
     """Extra not-shipped source sets read from the module's build file only; empty when there is none."""
     prefix = f"{module}/" if module else ""
     g = GradleText.parse(repo.text(f"{prefix}build.gradle.kts") or repo.text(f"{prefix}build.gradle"))
+    if not g.balanced():
+        return set()  # unbalanced braces: misread or broken file, so its blocks cannot be trusted
     return _android_not_shipped(g) | _kmp_not_shipped(g)
 
 
