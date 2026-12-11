@@ -396,15 +396,70 @@ def _not_shipped_condition(text: str) -> bool:
     return result and i == len(tokens)
 
 
+SWIFT_STRING_OPEN = re.compile(r'(#*)("""|")')
+
+
+def _swift_lex_line(line: str, ctx: list[tuple[str, int]]) -> None:
+    """Advance ctx, the open Swift contexts, over one line: ("block", 0) a block comment (they nest), ("str", n) or
+    ("mstr", n) a single- or multi-line string literal with n raw-string hashes, ("interp", p) an interpolation with
+    p open parentheses. Raises ValueError for a single-line literal left open at the end of the line."""
+    i = 0
+    while i < len(line):
+        kind, depth = ctx[-1] if ctx else ("code", 0)
+        if kind == "block":
+            step = line[i:i + 2]
+            if step == "/*":
+                ctx.append(("block", 0))
+            elif step == "*/":
+                ctx.pop()
+            i += 2 if step in ("/*", "*/") else 1
+        elif kind in ("str", "mstr"):
+            hashes = "#" * depth
+            if line.startswith("\\" + hashes, i):
+                i += 1 + depth
+                if line.startswith("(", i):
+                    ctx.append(("interp", 0))
+                i += 1
+            elif line.startswith(('"""' if kind == "mstr" else '"') + hashes, i):
+                ctx.pop()
+                i += (3 if kind == "mstr" else 1) + depth
+            else:
+                i += 1
+        elif line.startswith("//", i):
+            break
+        elif line.startswith("/*", i):
+            ctx.append(("block", 0))
+            i += 2
+        elif m := SWIFT_STRING_OPEN.match(line, i):
+            ctx.append(("mstr" if m.group(2) == '"""' else "str", len(m.group(1))))
+            i = m.end()
+        else:
+            if kind == "interp" and line[i] in "()":
+                if line[i] == ")" and not depth:
+                    ctx.pop()
+                else:
+                    ctx[-1] = ("interp", depth + (1 if line[i] == "(" else -1))
+            i += 1
+    if any(kind == "str" for kind, _ in ctx):
+        raise ValueError("single-line string literal not closed on its line")
+
+
 def _ios_not_shipped_guarded(lines, idx) -> bool:
     """Line idx sits in an #if branch whose condition is never true in a shipped build, at any nesting depth.
 
     One stack entry per open #if: whether its current branch is never shipped. An #elseif branch is never shipped
-    when its own condition is (it is an && with the negated earlier ones); an #else branch never is.
+    when its own condition is (it is an && with the negated earlier ones); an #else branch never is. A directive
+    counts only at the start of a line outside any block comment or multi-line string; when the lexer cannot tell
+    (a single-line string left open), nothing is exempt.
     """
     stack: list[bool] = []
+    ctx: list[tuple[str, int]] = []
     for line in lines[:idx]:
-        m = SWIFT_DIRECTIVE.match(line)
+        m = None if ctx else SWIFT_DIRECTIVE.match(line)
+        try:
+            _swift_lex_line(line, ctx)
+        except ValueError:
+            return False
         if not m:
             continue
         keyword, condition = m.groups()

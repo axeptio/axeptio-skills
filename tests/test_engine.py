@@ -1338,6 +1338,34 @@ class SnippetTest(unittest.TestCase):
             with self.subTest(condition=condition[:12]):
                 self.assertEqual(self.guarded(condition), "finding")
 
+    def test_auth04_ios_directives_in_comments_or_multiline_strings_are_ignored(self):
+        line = self.STAGING_LINE
+        for code in (f"/*\n#if DEBUG\n*/\n{line}",
+                     f'let s = """\n#if DEBUG\n"""\n{line}',
+                     f'let s = #"""\n#if DEBUG\n"""#\n{line}',
+                     f"/* outer\n/* inner */\n#if DEBUG\n*/\n{line}",
+                     f"// #if DEBUG\n{line}",
+                     f"let a = 1 // #if DEBUG\n{line}",
+                     f'let s = "abc\n#if DEBUG\n{line}#endif\n'):
+            with self.subTest(code=code):
+                self.assertEqual(self.ios_guard(code), "finding")
+
+    def test_auth04_ios_real_directive_after_comments_and_strings_still_exempts(self):
+        line = self.STAGING_LINE
+        for code in (f"/* note */\n#if DEBUG\n{line}#endif\n",
+                     f"/* a /* b */ c */\n#if DEBUG\n{line}#endif\n",
+                     f"/*\n/* nested */\n*/\n#if DEBUG\n{line}#endif\n",
+                     f'let s = """\nx /* y\n"""\n#if DEBUG\n{line}#endif\n',
+                     f'let s = "/*"\n#if DEBUG\n{line}#endif\n',
+                     f'let s = "a \\"/*\\" b"\n#if DEBUG\n{line}#endif\n',
+                     f'let s = "\\(d["/*"] ?? "x")"\n#if DEBUG\n{line}#endif\n',
+                     f'let s = #"\\"#\n#if DEBUG\n{line}#endif\n',
+                     f'let s = """\n\\(f(\n"/*"))\n"""\n#if DEBUG\n{line}#endif\n',
+                     f"#if DEBUG\n/*\n#endif\n*/\n{line}#endif\n",
+                     f'#if DEBUG\nlet s = """\n#else\n"""\n{line}#endif\n'):
+            with self.subTest(code=code):
+                self.assertEqual(self.ios_guard(code), "pass")
+
     def test_auth04_ios_and_or_combinations(self):
         for condition, expected in (("#if DEBUG && FOO", "pass"), ("#if FOO && DEBUG", "pass"),
                                     ("#if DEBUG || STAGING", "finding"), ("#if STAGING || DEBUG", "finding"),
