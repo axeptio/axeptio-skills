@@ -2,6 +2,7 @@ package com.example.app
 
 import android.app.Application
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import android.util.Log
 import com.google.firebase.analytics.FirebaseAnalytics
@@ -13,6 +14,8 @@ import io.axeptio.sdk.configuration.AxeptioService
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlin.coroutines.resume
 
 class MyApplication : Application() {
     override fun onCreate() {
@@ -64,7 +67,7 @@ fun retryConfigFetch(app: Application) {
     val wait = backoffMs[attempts]
     attempts++
     scope.launch {
-        if (!isValidated(app)) return@launch
+        awaitValidatedNetwork(app)
         delay(wait)
         AxeptioSDK.shutdown()
         lastError = null
@@ -72,7 +75,23 @@ fun retryConfigFetch(app: Application) {
     }
 }
 
-private fun isValidated(app: Application): Boolean {
+// Waits until the default network is validated: the system reached the internet through it.
+private suspend fun awaitValidatedNetwork(app: Application) {
     val cm = app.getSystemService(ConnectivityManager::class.java)
-    return cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
+    if (cm.getNetworkCapabilities(cm.activeNetwork).isValidated()) return
+    suspendCancellableCoroutine<Unit> { cont ->
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                if (caps.isValidated() && cont.isActive) {
+                    runCatching { cm.unregisterNetworkCallback(this) }
+                    cont.resume(Unit)
+                }
+            }
+        }
+        cm.registerDefaultNetworkCallback(callback)
+        cont.invokeOnCancellation { runCatching { cm.unregisterNetworkCallback(callback) } }
+    }
 }
+
+private fun NetworkCapabilities?.isValidated() =
+    this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true

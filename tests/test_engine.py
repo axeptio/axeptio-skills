@@ -1080,10 +1080,20 @@ class SnippetTest(unittest.TestCase):
                 "            AxeptioSDK.shutdown()\n            initializeSdk()\n        }\n    }\n"
                 "    private fun initializeSdk() {\n        lastError = null\n"
                 "        AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n    }\n"
-                "    private suspend fun awaitValidatedNetwork() {\n"
-                "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
-                "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return\n"
-                "    }\n}\n")
+                + self.AWAIT_NETWORK + "}\n")
+
+    # The guide's wait: return when validated, else suspend until a network callback reports validation.
+    AWAIT_NETWORK = (
+        "    private suspend fun awaitValidatedNetwork() {\n"
+        "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+        "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return\n"
+        "        suspendCancellableCoroutine<Unit> { cont ->\n"
+        "            val callback = object : ConnectivityManager.NetworkCallback() {\n"
+        "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+        "                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) && cont.isActive) {\n"
+        "                        cm.unregisterNetworkCallback(this)\n                        cont.resume(Unit)\n"
+        "                    }\n                }\n            }\n"
+        "            cm.registerDefaultNetworkCallback(callback)\n        }\n    }\n")
 
     def test_config_fetch_failed_retry_following_the_guide_passes(self):
         got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": self.retry_starter()})
@@ -1125,6 +1135,60 @@ class SnippetTest(unittest.TestCase):
             "    private fun initializeSdk() = AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n")
         got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
         self.assertEqual(got["AND-05"], "pass")
+
+    # MSK-546 review (#12, thread 4912160394/4912160637): a one-shot capability check returns while
+    # offline; the guide requires waiting until the network is validated.
+    def test_config_fetch_failed_retry_with_a_one_shot_network_check_is_a_finding(self):
+        one_shot = ("    private suspend fun awaitValidatedNetwork() {\n"
+                    "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                    "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) return\n"
+                    "    }\n")
+        text = self.retry_starter().replace(self.AWAIT_NETWORK, one_shot)
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+            rows = [r for r in audit.scan(d, LATEST)["results"] if r["id"] == "AND-05"]
+        self.assertEqual([(r["outcome"], r["file"]) for r in rows], [("finding", "app/src/AxeptioStarter.kt")])
+        self.assertIn("one-shot", rows[0]["evidence"])
+
+    def test_config_fetch_failed_retry_polling_until_validated_passes(self):
+        polling = ("    private suspend fun awaitValidatedNetwork() {\n"
+                   "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                   "        while (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true) delay(1_000)\n"
+                   "    }\n")
+        text = self.retry_starter().replace(self.AWAIT_NETWORK, polling)
+        got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+        self.assertEqual(got["AND-05"], "pass")
+
+    # MSK-546 review (#12, thread 4912160471): a same-named helper in another file must not lend its policy.
+    def test_config_fetch_failed_policy_of_a_same_named_helper_in_another_file_does_not_count(self):
+        bare = ("import io.axeptio.sdk.AxeptioSDK\nclass Main(private val app: Application) {\n"
+                "    fun start() {\n        AxeptioSDK.consentStatusFlow.onEach { status ->\n"
+                "            if (status is ConsentStatus.ConfigFetchFailed) retryIfAllowed()\n"
+                "        }.launchIn(scope)\n    }\n"
+                "    private fun retryIfAllowed() {\n        AxeptioSDK.shutdown()\n"
+                "        AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n    }\n}\n")
+        other = self.retry_starter().replace("ConsentStatus.ConfigFetchFailed", "ConsentStatus.NotInitialized")
+        got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/Main.kt": bare,
+                         "app/src/other/AxeptioStarter.kt": other})
+        self.assertEqual(got["AND-05"], "finding:app/src/Main.kt")
+
+    # MSK-546 review (#12, thread 4912160520): trailing-lambda and generic calls reach the helper too.
+    def test_config_fetch_failed_retry_through_a_trailing_lambda_or_generic_call_passes(self):
+        for call, decl in (("retryIfAllowed { Log.w(\"Axeptio\", \"gave up\") }", "retryIfAllowed(onGiveUp: () -> Unit = {})"),
+                           ("retryIfAllowed<AxeptioError>()", "<T> retryIfAllowed()")):
+            with self.subTest(call=call):
+                text = (self.retry_starter()
+                        .replace("                    retryIfAllowed()\n", f"                    {call}\n")
+                        .replace("    private fun retryIfAllowed() {", f"    private fun {decl} {{"))
+                got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+                self.assertEqual(got["AND-05"], "pass")
+
+    # MSK-546 review (#12, thread 4912160566): initialize() before shutdown() throws SdkAlreadyInitializedException.
+    def test_config_fetch_failed_retry_initializing_before_shutdown_is_a_finding(self):
+        text = self.retry_starter().replace("            AxeptioSDK.shutdown()\n            initializeSdk()\n",
+                                            "            initializeSdk()\n            AxeptioSDK.shutdown()\n")
+        got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+        self.assertEqual(got["AND-05"], "finding:app/src/AxeptioStarter.kt")
 
     def test_and05_rule_change_retires_old_findings(self):
         self.assertEqual(audit.REVISION.get("AND-05"), 2)

@@ -1623,6 +1623,9 @@ RETRY_POLICY = (
     (r"(?i)\w*(?:attempt|retr(?:y|ies)|tries)\w*\s*(?:<|>|<=|>=)\s*\w+", "no attempt limit"),
     (r"\bdelay\(|\bpostDelayed\(|Thread\.sleep\(", "no backoff delay"),
     (r"NET_CAPABILITY_VALIDATED", "no validated-network wait"),
+    # A wait, not a one-shot check: a network callback, or a loop on the validated state.
+    (r"\b(?:registerDefaultNetworkCallback|registerNetworkCallback|requestNetwork)\(|\bwhile\s*\(.*(?:VALIDATED|[vV]alidated)",
+     "one-shot network check, no wait until validated"),
 )
 
 
@@ -1632,30 +1635,45 @@ def _kt_texts(c: Ctx) -> dict:
 
 
 def _kt_bodies(texts: dict) -> dict:
-    """Kotlin function name -> its lines, from its name to the end of its body (Kotlin scanner of AND-02).
+    """(file, Kotlin function name) -> its lines, from its name to the end of its body (Kotlin scanner of AND-02).
 
     From the name, not body_start: an expression body with a trailing lambda (`= f(x) { }`)
     starts its scanned body at the lambda, after the call that matters.
+    Keyed by file, so a same-named function elsewhere does not lend its lines.
     """
-    bodies: dict[str, list[str]] = {}
-    for text in texts.values():
+    bodies: dict[tuple[str, str], list[str]] = {}
+    for rel, text in texts.items():
         for e in _scan(text, False)[1]:
             if e.kind == "fun" and e.body_start is not None:
-                bodies.setdefault(e.name, []).extend(text[e.at:e.body_end].split("\n"))
+                bodies.setdefault((rel, e.name), []).extend(text[e.at:e.body_end].split("\n"))
     return bodies
 
 
-def _reach(lines, bodies) -> list[str]:
-    """The lines plus the bodies of every local function they call, transitively."""
-    out, seen, todo = list(lines), set(), list(lines)
-    while todo:
-        line = todo.pop()
-        for name in re.findall(r"(?<!fun )\b(\w+)\(", line):
-            if name in bodies and name not in seen:
-                seen.add(name)
-                out.extend(bodies[name])
-                todo.extend(bodies[name])
+# A call: `f(`, `f {` (trailing lambda) or `f<T>(`; a declaration `fun f(` is not one.
+KT_CALL = re.compile(r"(?<!fun )(?<![\w>])(\w+)\s*(?:<[\w\s.,?<>*]*>)?\s*[({]")
+
+
+def _reach(lines, rel, bodies, seen=None) -> list[str]:
+    """The lines, each followed by the bodies of the local functions it calls, transitively and in call order.
+
+    A call resolves to a function of the same file when there is one, else to the same-named functions elsewhere.
+    """
+    seen = set() if seen is None else seen
+    out = []
+    for line in lines:
+        out.append(line)
+        for name in KT_CALL.findall(line):
+            keys = [(rel, name)] if (rel, name) in bodies else sorted(k for k in bodies if k[1] == name)
+            for key in keys:
+                if key not in seen:
+                    seen.add(key)
+                    out.extend(_reach(bodies[key], key[0], bodies, seen))
     return out
+
+
+def _shutdown_then_initialize(scope) -> bool:
+    downs = [i for i, l in enumerate(scope) if "shutdown(" in l]
+    return bool(downs) and any(re.search(r"AxeptioSDK\.initialize\(", l) for l in scope[downs[0] + 1:])
 
 
 def c_and05(c: Ctx):
@@ -1668,9 +1686,9 @@ def c_and05(c: Ctx):
     best = None
     for rel, n, line in hits:
         lines = texts[rel].split("\n") if rel in texts else c.repo.files[rel]
-        scope = _reach(lines[n - 1:n + 6], bodies)
+        scope = _reach(lines[n - 1:n + 6], rel, bodies)
         # The handler must shut the SDK down, then re-initialise, directly or through helpers.
-        if not (any("shutdown(" in l for l in scope) and any(re.search(r"AxeptioSDK\.initialize\(", l) for l in scope)):
+        if not _shutdown_then_initialize(scope):
             continue
         missing = [why for rx, why in RETRY_POLICY if not any(re.search(rx, l) for l in scope)]
         if not missing:
@@ -1678,7 +1696,7 @@ def c_and05(c: Ctx):
             return
         best = best or ((rel, n, line), missing)
     if best is None:
-        c.emit("AND-05", "finding", hits[:1], evidence="ConfigFetchFailed without shutdown() and initialize()")
+        c.emit("AND-05", "finding", hits[:1], evidence="ConfigFetchFailed without shutdown() then initialize()")
     else:
         c.emit("AND-05", "finding", [best[0]], evidence="ConfigFetchFailed retry: " + "; ".join(best[1]))
 
