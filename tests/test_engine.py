@@ -1077,10 +1077,13 @@ class SnippetTest(unittest.TestCase):
                 "    private fun retryIfAllowed() {\n        val error = lastError ?: return\n"
                 + parts["gate"] + parts["limit"] +
                 "        attempts++\n        scope.launch {\n" + parts["online"] + parts["backoff"] +
-                "            AxeptioSDK.shutdown()\n            initializeSdk()\n        }\n    }\n"
+                "            AxeptioSDK.shutdown()\n" + self.SYNC + "            initializeSdk()\n        }\n    }\n"
                 "    private fun initializeSdk() {\n        lastError = null\n"
                 "        AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n    }\n"
                 + self.AWAIT_NETWORK + "}\n")
+
+    # The guide's sync: after shutdown(), wait until the collector sees NotInitialized, then initialize().
+    SYNC = "            seen.first { it == ConsentStatus.NotInitialized }\n"
 
     # The guide's wait: return when validated, else suspend until a network callback reports validation.
     AWAIT_NETWORK = (
@@ -1185,10 +1188,150 @@ class SnippetTest(unittest.TestCase):
 
     # MSK-546 review (#12, thread 4912160566): initialize() before shutdown() throws SdkAlreadyInitializedException.
     def test_config_fetch_failed_retry_initializing_before_shutdown_is_a_finding(self):
-        text = self.retry_starter().replace("            AxeptioSDK.shutdown()\n            initializeSdk()\n",
-                                            "            initializeSdk()\n            AxeptioSDK.shutdown()\n")
+        text = self.retry_starter().replace("            AxeptioSDK.shutdown()\n" + self.SYNC + "            initializeSdk()\n",
+                                            "            initializeSdk()\n" + self.SYNC + "            AxeptioSDK.shutdown()\n")
         got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
         self.assertEqual(got["AND-05"], "finding:app/src/AxeptioStarter.kt")
+
+    # MSK-546 review round 2 (#12 at 2b38557).
+    NAIVE = ("                ConsentStatus.ConfigFetchFailed -> {\n"
+             "                    AxeptioSDK.shutdown()\n"
+             "                    AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n"
+             "                }\n")
+
+    def and05_rows(self, files):
+        with tempfile.TemporaryDirectory() as d:
+            write(d, {"app/build.gradle.kts": self.GRADLE, **files})
+            return [r for r in audit.scan(d, LATEST)["results"] if r["id"] == "AND-05"]
+
+    # Thread 4912417531 / 4912376325: every handler counts, each scoped to its own branch.
+    def test_config_fetch_failed_naive_handler_next_to_a_compliant_one_is_a_finding(self):
+        naive = ("import io.axeptio.sdk.AxeptioSDK\nclass Other(private val app: Application) {\n"
+                 "    fun watch() {\n        AxeptioSDK.consentStatusFlow.onEach { status ->\n"
+                 "            when (status) {\n" + self.NAIVE + "                else -> Unit\n"
+                 "            }\n        }.launchIn(scope)\n    }\n}\n")
+        rows = self.and05_rows({"app/src/AxeptioStarter.kt": self.retry_starter(), "app/src/Other.kt": naive})
+        self.assertEqual([(r["outcome"], r["file"]) for r in rows], [("finding", "app/src/Other.kt")])
+
+    def test_config_fetch_failed_policy_in_a_sibling_branch_does_not_count(self):
+        for name, branch in (("naive block", self.NAIVE),
+                             ("empty block", "                ConsentStatus.ConfigFetchFailed -> {\n                }\n")):
+            with self.subTest(name):
+                text = self.retry_starter().replace(
+                    "                ConsentStatus.ConfigFetchFailed -> {\n                    retryIfAllowed()\n                }\n",
+                    branch + "                is ConsentStatus.NotInitialized -> retryIfAllowed()\n")
+                got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+                self.assertEqual(got["AND-05"], "finding:app/src/AxeptioStarter.kt")
+
+    # Thread 4912417542 / 4912376381: each rule matches the guide's structure, not a token.
+    RULE_CASES = (
+        ("gate", "        if (error is AxeptioError.Network) return\n", "finding"),
+        ("gate", '        if (error is AxeptioError.Network) Log.d("t", "network")\n', "finding"),
+        ("gate", '        if (error !is AxeptioError.Network) Log.w("t", "not network")\n', "finding"),
+        ("gate", "        if (error !is AxeptioError.Network) return\n", "pass"),
+        ("gate", "        if (error !is AxeptioError.Network) return@retryIfAllowed\n", "pass"),
+        ("limit", '        if (attempts > 0) Log.d("t", "retry")\n', "finding"),
+        ("limit", "        val s: RetryState<Int>? = null\n", "finding"),
+        ("limit", "        if (attempts < maxAttempts) attempts = 0\n", "finding"),
+        ("limit", "        if (attempts < maxAttempts) return\n", "finding"),
+        ("limit", "        if (maxAttempts > attempts) return\n", "finding"),
+        ("limit", "        if (attempts >= maxAttempts) return\n", "pass"),
+        ("limit", "        if (attempts > maxAttempts) return\n", "pass"),
+        ("limit", "        if (attempts == maxAttempts) return\n", "pass"),
+        ("limit", "        if (retryCount.get() >= MAX) return\n", "pass"),
+        ("limit", "        if (MAX_ATTEMPTS <= attempts) return\n", "pass"),
+        ("limit", "        if (3 <= attempts) return\n", "pass"),
+    )
+
+    def test_config_fetch_failed_policy_rules_table(self):
+        for step, code, want in self.RULE_CASES:
+            with self.subTest(step=step, code=code.strip()):
+                text = self.retry_starter().replace(self.RETRY[step], code)
+                got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})["AND-05"]
+                self.assertEqual(got, "pass" if want == "pass" else "finding:app/src/AxeptioStarter.kt")
+
+    def test_config_fetch_failed_shutdown_of_another_object_is_a_finding(self):
+        text = self.retry_starter().replace("            AxeptioSDK.shutdown()\n", "            executor.shutdown()\n")
+        self.assertEqual(self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})["AND-05"],
+                         "finding:app/src/AxeptioStarter.kt")
+
+    def test_config_fetch_failed_policy_after_the_retry_does_not_count(self):
+        # The gate and the cap must stop the retry, so they come before AxeptioSDK.shutdown().
+        text = self.retry_starter()
+        text = text.replace(self.RETRY["gate"], "", 1).replace(
+            "            initializeSdk()\n        }\n", "            initializeSdk()\n        }\n" + self.RETRY["gate"], 1)
+        self.assertEqual(self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})["AND-05"],
+                         "finding:app/src/AxeptioStarter.kt")
+
+    # Thread 4912376433: the guide waits for NotInitialized between shutdown() and initialize().
+    def test_config_fetch_failed_retry_without_not_initialized_sync_is_a_finding(self):
+        rows = self.and05_rows({"app/src/AxeptioStarter.kt": self.retry_starter().replace(self.SYNC, "")})
+        self.assertEqual([(r["outcome"], r["file"]) for r in rows], [("finding", "app/src/AxeptioStarter.kt")])
+        self.assertIn("NotInitialized", rows[0]["evidence"])
+
+    # Thread 4912376502: a loop condition over several lines is still a wait.
+    def test_config_fetch_failed_retry_polling_over_several_lines_passes(self):
+        polling = ("    private suspend fun awaitValidatedNetwork() {\n"
+                   "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                   "        while (\n            cm.getNetworkCapabilities(cm.activeNetwork)\n"
+                   "                ?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true\n"
+                   "        ) {\n            delay(1_000)\n        }\n    }\n")
+        text = self.retry_starter().replace(self.AWAIT_NETWORK, polling)
+        self.assertEqual(self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})["AND-05"], "pass")
+
+    # Thread 4912417555: comments and strings never count, in Java or in the handler itself.
+    FAKE_POLICY = ("// if (e !is AxeptioError.Network) return; if (attempts >= MAX) return; delay(1);"
+                   " NET_CAPABILITY_VALIDATED registerDefaultNetworkCallback( NotInitialized\n")
+
+    def test_config_fetch_failed_java_policy_in_a_comment_does_not_count(self):
+        java = ("import io.axeptio.sdk.AxeptioSDK;\nclass Main {\n    void onStatus(ConsentStatus s) {\n"
+                "        if (s instanceof ConsentStatus.ConfigFetchFailed) {\n            " + self.FAKE_POLICY +
+                "            AxeptioSDK.shutdown();\n            // NotInitialized\n"
+                "            AxeptioSDK.initialize(app, config);\n        }\n    }\n}\n")
+        rows = self.and05_rows({"app/src/Main.java": java})
+        self.assertEqual([(r["outcome"], r["file"]) for r in rows], [("finding", "app/src/Main.java")])
+
+    def test_config_fetch_failed_policy_faked_in_the_handler_does_not_count(self):
+        for step, fake in (("gate", "                    // if (error !is AxeptioError.Network) return\n"),
+                           ("limit", '                    Log.d("t", "if (attempts >= maxAttempts) return")\n')):
+            with self.subTest(step=step):
+                text = self.retry_starter(drop={step}).replace(
+                    "                ConsentStatus.ConfigFetchFailed -> {\n",
+                    "                ConsentStatus.ConfigFetchFailed -> {\n" + fake, 1)
+                got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+                self.assertEqual(got["AND-05"], "finding:app/src/AxeptioStarter.kt")
+
+    def test_config_fetch_failed_named_only_in_a_comment_is_no_handler(self):
+        text = self.retry_starter().replace(
+            "                ConsentStatus.ConfigFetchFailed -> {\n                    retryIfAllowed()\n                }\n", "").replace(
+            "    fun start() {\n", "    fun start() {\n        // ConfigFetchFailed: retried below\n        retryIfAllowed()\n", 1)
+        rows = self.and05_rows({"app/src/AxeptioStarter.kt": text})
+        self.assertEqual([r["outcome"] for r in rows], ["finding"])
+
+    def test_config_fetch_failed_expression_handler_ends_with_its_statement(self):
+        # A one-line branch or `if` body runs only its own statement: not the next branch, not the `else`.
+        restart = ("    private fun restartNaive() {\n        AxeptioSDK.shutdown()\n"
+                   "        AxeptioSDK.initialize(app) { token = BuildConfig.AXEPTIO_TOKEN }\n    }\n")
+        handler = "                ConsentStatus.ConfigFetchFailed -> {\n                    retryIfAllowed()\n                }\n"
+        for name, code in (("when branch log", '                ConsentStatus.ConfigFetchFailed -> Log.w("t", "failed")\n'
+                                               "                is ConsentStatus.NotInitialized -> retryIfAllowed()\n"),
+                           ("if else log", '                else -> if (status is ConsentStatus.ConfigFetchFailed) Log.w("t", "failed")'
+                                           " else retryIfAllowed()\n"),
+                           ("when branch", "                ConsentStatus.ConfigFetchFailed -> restartNaive()\n"
+                                           "                is ConsentStatus.NotInitialized -> retryIfAllowed()\n"),
+                           ("if else", "                else -> if (status is ConsentStatus.ConfigFetchFailed) restartNaive()"
+                                       " else retryIfAllowed()\n")):
+            with self.subTest(name):
+                text = self.retry_starter().replace(handler, code).replace("    private fun initializeSdk()", restart + "    private fun initializeSdk()")
+                if name.startswith("if else"):
+                    text = text.replace("                else -> Unit\n", "")
+                got = self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})
+                self.assertEqual(got["AND-05"], "finding:app/src/AxeptioStarter.kt")
+
+    def test_config_fetch_failed_import_is_not_a_handler(self):
+        text = self.retry_starter().replace("import io.axeptio.sdk.AxeptioSDK\n",
+                                            "import io.axeptio.sdk.AxeptioSDK\nimport io.axeptio.sdk.model.ConsentStatus.ConfigFetchFailed\n", 1)
+        self.assertEqual(self.scan({"app/build.gradle.kts": self.GRADLE, "app/src/AxeptioStarter.kt": text})["AND-05"], "pass")
 
     def test_and05_rule_change_retires_old_findings(self):
         self.assertEqual(audit.REVISION.get("AND-05"), 2)

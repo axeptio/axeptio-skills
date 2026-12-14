@@ -1617,25 +1617,46 @@ def _retries(c: Ctx, hit, init_rx, fn_rx) -> bool:
     return any(re.search(rx, l) for l in window for rx in calls)
 
 
-# native-android#retry-after-configfetchfailed: what the retry must do, and what its absence costs.
+# native-android#retry-after-configfetchfailed. Every pattern runs on code with comments and strings blanked,
+# and each one matches the guide's structure, not a bare token.
+_AND05_COUNTER = r"(?:this\.)?\w*(?i:attempt|retr(?:y|ies)|tries)\w*(?:\.get\(\)|\.value)?"
+_AND05_MAX = r"(?:\w*(?i:max)\w*|[A-Z][A-Z0-9_]*|\d+)"
+AND05_GATE = re.compile(r"""
+    \bif \s*\(\s* (?:
+        (?P<kotlin> [\w.]+ \s* !is \s+ (?:[\w.]+\.)? AxeptioError \s*\.\s* Network )      # e !is AxeptioError.Network
+      | (?P<java> ! \s*\(\s* [\w.]+ \s+ instanceof \s+ (?:[\w.]+\.)? AxeptioError \s*\.\s* Network \s*\) )
+    ) \s*\) \s* \{? \s* return\b                                                        # a negative early exit
+""", re.X)
+AND05_CAP = re.compile(r"""
+    \bif \s*\(\s* (?:
+        (?P<counter> COUNTER ) \s* (?: >= | > | == ) \s* (?P<max> MAX )             # attempts >= maxAttempts
+      | (?P<max_first> MAX ) \s* (?: <= | < | == ) \s* (?P<counter_last> COUNTER )   # MAX_ATTEMPTS <= attempts
+    ) \s*\) \s* \{? \s* return\b
+""".replace("COUNTER", _AND05_COUNTER).replace("MAX", _AND05_MAX), re.X)
+AND05_BACKOFF = re.compile(r"\b delay \s*\( | \.postDelayed \s*\( | \b Thread \s*\.\s* sleep \s*\(", re.X)
+AND05_VALIDATED = re.compile(r"\b NET_CAPABILITY_VALIDATED \b", re.X)
+AND05_CALLBACK = re.compile(r"\b (?P<register> registerDefaultNetworkCallback | registerNetworkCallback | requestNetwork ) \s*\(", re.X)
+AND05_WHILE = re.compile(r"\b while \s* (?P<cond> \( )", re.X)
+AND05_SHUTDOWN = re.compile(r"\b AxeptioSDK \s*\.\s* shutdown \s*\(", re.X)
+AND05_INIT = re.compile(r"\b AxeptioSDK \s*\.\s* initialize \s*\(", re.X)
+AND05_SYNC = re.compile(r"\b NotInitialized \b", re.X)
+# Before AxeptioSDK.shutdown(): what the retry must do first, and what its absence costs.
 RETRY_POLICY = (
-    (r"\bAxeptioError\.Network\b", "no AxeptioError.Network gate"),
-    (r"(?i)\w*(?:attempt|retr(?:y|ies)|tries)\w*\s*(?:<|>|<=|>=)\s*\w+", "no attempt limit"),
-    (r"\bdelay\(|\bpostDelayed\(|Thread\.sleep\(", "no backoff delay"),
-    (r"NET_CAPABILITY_VALIDATED", "no validated-network wait"),
-    # A wait, not a one-shot check: a network callback, or a loop on the validated state.
-    (r"\b(?:registerDefaultNetworkCallback|registerNetworkCallback|requestNetwork)\(|\bwhile\s*\(.*(?:VALIDATED|[vV]alidated)",
-     "one-shot network check, no wait until validated"),
+    (AND05_GATE, "no AxeptioError.Network early exit before the retry"),
+    (AND05_CAP, "no attempt limit before the retry"),
+    (AND05_BACKOFF, "no backoff delay before the retry"),
+    (AND05_VALIDATED, "no validated-network wait before the retry"),
 )
 
 
-def _kt_texts(c: Ctx) -> dict:
-    """Kotlin sources with comments and string contents blanked, so only code counts."""
-    return {rel: _blank_kotlin("\n".join(lines)) for rel, lines in c.repo.files.items() if rel.endswith(".kt")}
+def _android_texts(c: Ctx) -> dict:
+    """Kotlin and Java sources with comments and string contents blanked, so only code counts (as AND-02)."""
+    return {rel: _blank_kotlin("\n".join(lines), not rel.endswith(".java"))
+            for rel, lines in c.repo.files.items() if rel.endswith((".kt", ".java"))}
 
 
 def _kt_bodies(texts: dict) -> dict:
-    """(file, Kotlin function name) -> its lines, from its name to the end of its body (Kotlin scanner of AND-02).
+    """(file, function name) -> its lines, from its name to the end of its body (Kotlin scanner of AND-02).
 
     From the name, not body_start: an expression body with a trailing lambda (`= f(x) { }`)
     starts its scanned body at the lambda, after the call that matters.
@@ -1643,7 +1664,7 @@ def _kt_bodies(texts: dict) -> dict:
     """
     bodies: dict[tuple[str, str], list[str]] = {}
     for rel, text in texts.items():
-        for e in _scan(text, False)[1]:
+        for e in _scan(text, rel.endswith(".java"))[1]:
             if e.kind == "fun" and e.body_start is not None:
                 bodies.setdefault((rel, e.name), []).extend(text[e.at:e.body_end].split("\n"))
     return bodies
@@ -1671,34 +1692,88 @@ def _reach(lines, rel, bodies, seen=None) -> list[str]:
     return out
 
 
-def _shutdown_then_initialize(scope) -> bool:
-    downs = [i for i, l in enumerate(scope) if "shutdown(" in l]
-    return bool(downs) and any(re.search(r"AxeptioSDK\.initialize\(", l) for l in scope[downs[0] + 1:])
+def _and05_body(text, i) -> str:
+    """The code from i: a `{ }` block, or one expression up to the end of its statement."""
+    j = len(text) - len(text[i:].lstrip(" \t"))
+    if text[j:j + 1] == "{":
+        return text[j:_args(text, j)[1]]
+    depth = 0
+    for k in range(j, len(text)):
+        ch = text[k]
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+            if depth < 0:
+                return text[j:k]
+        elif not depth and (ch in "\n;" or re.match(r"\belse\b", text[k:]) and not re.match(r"\w", text[k - 1])):
+            return text[j:k]
+    return text[j:]
+
+
+def _and05_handler(text, at) -> str | None:
+    """The code a ConfigFetchFailed handler runs: its `when` branch, or the body of the `if` it is tested in."""
+    end = at + len("ConfigFetchFailed")
+    arrow = re.match(r"[^\n(){};]*?->", text[end:])
+    if arrow:
+        return _and05_body(text, end + arrow.end())
+    for m in reversed(list(re.finditer(r"\bif\s*\(", text[:at]))):
+        close = _args(text, m.end() - 1)[1]
+        if close > end:
+            return _and05_body(text, close)
+    return None
+
+
+def _and05_waits(code) -> bool:
+    """A wait until the network is validated: a network callback, or a loop whose condition reads the validated state."""
+    if AND05_CALLBACK.search(code):
+        return True
+    return any(re.search(r"(?i)validated", "".join(_args(code, m.start("cond"))[0])) for m in AND05_WHILE.finditer(code))
+
+
+def _and05_missing(code) -> list[str] | None:
+    """The policy steps the retry lacks, or None when it does not call AxeptioSDK.shutdown() then initialize()."""
+    down = AND05_SHUTDOWN.search(code)
+    if not down or not AND05_INIT.search(code, down.end()):
+        return None
+    before = code[:down.start()]
+    missing = [why for rx, why in RETRY_POLICY if not rx.search(before)]
+    if AND05_VALIDATED.search(before) and not _and05_waits(before):
+        missing.append("one-shot network check, no wait until validated")
+    sync = AND05_SYNC.search(code, down.end())
+    if not (sync and AND05_INIT.search(code, sync.end())):
+        missing.append("no wait for NotInitialized between shutdown() and initialize()")
+    return missing
 
 
 def c_and05(c: Ctx):
-    hits = c.repo.grep(r"ConfigFetchFailed", SOURCE)
+    texts = _android_texts(c)
+    bodies = _kt_bodies(texts)
+    hits, bad = [], {}
+    for rel, text in sorted(texts.items()):
+        for m in re.finditer(r"\bConfigFetchFailed\b", text):
+            start = text.rfind("\n", 0, m.start()) + 1
+            if re.match(r"\s*import\b", text[start:]):
+                continue
+            n = text.count("\n", 0, m.start()) + 1
+            hit = (rel, n, c.repo.files[rel][n - 1])
+            hits.append(hit)
+            scope = _and05_handler(text, m.start())
+            if scope is None:
+                bad.setdefault(rel, []).append((hit, "ConfigFetchFailed outside a `when` branch or `if` test: no retry traced"))
+                continue
+            missing = _and05_missing("\n".join(_reach(scope.split("\n"), rel, bodies)))
+            if missing is None:
+                bad.setdefault(rel, []).append((hit, "ConfigFetchFailed without AxeptioSDK.shutdown() then initialize()"))
+            elif missing:
+                bad.setdefault(rel, []).append((hit, "ConfigFetchFailed retry: " + "; ".join(missing)))
     if not hits:
         c.absent("AND-05", "ConfigFetchFailed handling", r"consentStatusFlow", r"AxeptioSDK\.initialize")
-        return
-    texts = _kt_texts(c)
-    bodies = _kt_bodies(texts)
-    best = None
-    for rel, n, line in hits:
-        lines = texts[rel].split("\n") if rel in texts else c.repo.files[rel]
-        scope = _reach(lines[n - 1:n + 6], rel, bodies)
-        # The handler must shut the SDK down, then re-initialise, directly or through helpers.
-        if not _shutdown_then_initialize(scope):
-            continue
-        missing = [why for rx, why in RETRY_POLICY if not any(re.search(rx, l) for l in scope)]
-        if not missing:
-            c.emit("AND-05", "pass")
-            return
-        best = best or ((rel, n, line), missing)
-    if best is None:
-        c.emit("AND-05", "finding", hits[:1], evidence="ConfigFetchFailed without shutdown() then initialize()")
+    elif not bad:
+        c.emit("AND-05", "pass")
     else:
-        c.emit("AND-05", "finding", [best[0]], evidence="ConfigFetchFailed retry: " + "; ".join(best[1]))
+        for rel, items in sorted(bad.items()):
+            c.emit("AND-05", "finding", [h for h, _ in items], evidence=" | ".join(dict.fromkeys(e for _, e in items)))
 
 
 def c_ios06(c: Ctx):
