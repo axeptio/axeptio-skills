@@ -2,13 +2,16 @@ import json
 import re
 import unittest
 
-from _paths import REFERENCES, SCRIPTS, TESTS
+from _paths import REFERENCES, ROOT, SCRIPTS, TESTS
 
 import audit
 
 
 RETIRED = {"HDR-11"}  # MSK-531: production runs mobile API 0.28.0, which infers the OS from userAgent.
-GUIDE_COMMIT = "117ad2d"  # MSK-531: headless-cmp-client master after PR #22 (SDK 1.5.0, API 0.28.0).
+GUIDE_REF = "v0.2.0"  # MSK-545: headless-cmp-client release tag with PR #26 (Android token and staging sections; SDK 1.5.0, API 0.28.0).
+TAG = re.compile(r"^v\d+\.\d+\.\d+$")
+DOCS_NAMING_THE_TAG = [ROOT / "README.md", ROOT / "skills" / "axeptio-consent-audit" / "SKILL.md",
+                      ROOT / "skills" / "axeptio-consent-integrate" / "SKILL.md", REFERENCES / "versions.md"]
 GUIDE_LINK = re.compile(r"https://github\.com/axeptio/headless-cmp-client/(?:blob|tree)/([^/\s)#>\"]+)")
 
 
@@ -33,15 +36,27 @@ class CatalogueTest(unittest.TestCase):
     def test_every_check_has_an_implementation(self):
         self.assertEqual(set(audit.CHECKS), set(self.ids))
 
-    def test_guide_is_pinned_by_commit(self):
+    def test_guide_is_pinned_by_release_tag(self):
+        # MSK-545: the guide is pinned by its release tag (guide_ref), not by a commit.
         catalogue = json.loads((SCRIPTS / "checks.json").read_text())
-        self.assertNotIn("guide_ref", catalogue)
-        self.assertEqual(catalogue["guide_commit"], GUIDE_COMMIT)
+        self.assertNotIn("guide_commit", catalogue)
+        self.assertEqual(catalogue["guide_ref"], GUIDE_REF)
+        self.assertRegex(catalogue["guide_ref"], TAG)
 
-    def test_sections_snapshot_names_the_same_guide_commit(self):
+    def test_sections_snapshot_names_the_same_guide_ref(self):
         sections = json.loads((TESTS / "guide-sections.json").read_text())
-        self.assertNotIn("guide_ref", sections)
-        self.assertEqual(sections["guide_commit"], GUIDE_COMMIT)
+        self.assertNotIn("guide_commit", sections)
+        self.assertEqual(sections["guide_ref"], GUIDE_REF)
+
+    def test_ci_checks_out_the_guide_at_the_tag(self):
+        ci = (ROOT / ".github" / "workflows" / "ci.yml").read_text()
+        self.assertIn(f"ref: {GUIDE_REF}\n", ci)
+
+    def test_docs_name_the_guide_tag(self):
+        for f in DOCS_NAMING_THE_TAG:
+            text = f.read_text()
+            self.assertIn(f"guide tag `{GUIDE_REF}`", text, f.name)
+            self.assertNotRegex(text, r"(?i)guide commit", f.name)
 
     def test_checks_link_the_guide_on_master(self):
         for c in self.checks:
@@ -104,10 +119,10 @@ class KnownIssuesTest(unittest.TestCase):
             status = [c.strip() for c in row.strip("|").split("|")][3]
             self.assertRegex(status, r"^(0\.\d+\.\d+|next|unscheduled)$", row[:12])
 
-    def test_references_never_name_a_guide_tag(self):
-        # The guide is pinned by commit (guide_commit), not by tag.
+    def test_references_never_name_a_guide_commit(self):
+        # MSK-545: the guide is pinned by release tag (guide_ref), not by commit.
         for f in REFERENCES.glob("*.md"):
-            self.assertNotRegex(f.read_text(), r"(?i)guide tag", f.name)
+            self.assertNotRegex(f.read_text(), r"(?i)guide commit", f.name)
 
 
 if __name__ == "__main__":

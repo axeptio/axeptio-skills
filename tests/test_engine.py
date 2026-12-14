@@ -70,10 +70,10 @@ class FixtureTest(unittest.TestCase):
         self.assertEqual(res["meta"]["sdk_versions"], {"ios": "1.5.0"})
         self.assertTrue(res["meta"]["evidence"]["ios"])
 
-    def test_meta_carries_guide_commit(self):
+    def test_meta_carries_guide_ref(self):
         res = audit.scan(FIXTURES / "android-compliant", LATEST)
-        self.assertEqual(res["meta"]["guide_commit"], "117ad2d")
-        self.assertNotIn("guide_ref", res["meta"])
+        self.assertEqual(res["meta"]["guide_ref"], "v0.2.0")
+        self.assertNotIn("guide_commit", res["meta"])
 
 
 class SnippetTest(unittest.TestCase):
