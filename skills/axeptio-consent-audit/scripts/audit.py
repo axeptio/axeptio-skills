@@ -1541,10 +1541,7 @@ def _reaches_in_other_file(made, target, text):
 
 
 def c_and02(c: Ctx):
-    texts = {}
-    for rel in c.repo.files:
-        if rel.endswith((".kt", ".java")):
-            texts[rel] = _blank_kotlin("\n".join(c.repo.files[rel]), not rel.endswith(".java"))
+    texts = _android_texts(c)
     inits = [(rel, n, line) for rel, n, line in c.repo.grep(r"AxeptioSDK\.initialize\(", {".kt", ".java"})
              if "AxeptioSDK.initialize(" in texts[rel].split("\n")[n - 1]]
     if not inits:
@@ -1625,14 +1622,18 @@ AND05_GATE = re.compile(r"""
     \bif \s*\(\s* (?:
         (?P<kotlin> [\w.]+ \s* !is \s+ (?:[\w.]+\.)? AxeptioError \s*\.\s* Network )      # e !is AxeptioError.Network
       | (?P<java> ! \s*\(\s* [\w.]+ \s+ instanceof \s+ (?:[\w.]+\.)? AxeptioError \s*\.\s* Network \s*\) )
-    ) \s*\) \s* \{? \s* return\b                                                        # a negative early exit
+    ) \s*\)                                                                            # then exits early
 """, re.X)
 AND05_CAP = re.compile(r"""
     \bif \s*\(\s* (?:
         (?P<counter> COUNTER ) \s* (?: >= | > | == ) \s* (?P<max> MAX )             # attempts >= maxAttempts
       | (?P<max_first> MAX ) \s* (?: <= | < | == ) \s* (?P<counter_last> COUNTER )   # MAX_ATTEMPTS <= attempts
-    ) \s*\) \s* \{? \s* return\b
+    ) \s*\)                                                                            # then exits early
 """.replace("COUNTER", _AND05_COUNTER).replace("MAX", _AND05_MAX), re.X)
+# `when (error) { … }`: a negative branch that exits, or a Network branch next to an `else` that exits.
+AND05_WHEN = re.compile(r"\b when \s*\(\s* [\w.]+ \s*\) \s* (?P<open> \{ )", re.X)
+AND05_NETWORK_BRANCH = re.compile(r"(?P<neg> ! )? \b is \s+ (?:[\w.]+\.)? AxeptioError \s*\.\s* Network \s* ->", re.X)
+AND05_ELSE_BRANCH = re.compile(r"\b else \s* ->", re.X)
 AND05_BACKOFF = re.compile(r"\b delay \s*\( | \.postDelayed \s*\( | \b Thread \s*\.\s* sleep \s*\(", re.X)
 AND05_VALIDATED = re.compile(r"\b NET_CAPABILITY_VALIDATED \b", re.X)
 AND05_CALLBACK = re.compile(r"\b (?P<register> registerDefaultNetworkCallback | registerNetworkCallback | requestNetwork ) \s*\(", re.X)
@@ -1640,12 +1641,51 @@ AND05_WHILE = re.compile(r"\b while \s* (?P<cond> \( )", re.X)
 AND05_SHUTDOWN = re.compile(r"\b AxeptioSDK \s*\.\s* shutdown \s*\(", re.X)
 AND05_INIT = re.compile(r"\b AxeptioSDK \s*\.\s* initialize \s*\(", re.X)
 AND05_SYNC = re.compile(r"\b NotInitialized \b", re.X)
+
+
+def _and05_exits(code, i) -> bool:
+    """The code from i ends in `return`: a bare statement or the last one of its `{ }` block."""
+    body = _and05_body(code, i).strip()
+    if body.startswith("{"):
+        body = body[1:-1]
+    statements = [part.strip() for part in re.split(r"[;\n]", body) if part.strip()]
+    return bool(statements) and re.fullmatch(r"return(?:@\w+)?", statements[-1]) is not None
+
+
+def _and05_top_level(block, at) -> bool:
+    """Position `at` of a `{ }` block sits in the block itself, not in a nested one."""
+    depth = 0
+    for ch in block[1:at]:
+        depth += ch in "([{"
+        depth -= ch in ")]}"
+    return depth == 0
+
+
+def _and05_when_gate(code) -> bool:
+    for m in AND05_WHEN.finditer(code):
+        block = code[m.start("open"):_args(code, m.start("open"))[1]]
+        network = [b for b in AND05_NETWORK_BRANCH.finditer(block) if _and05_top_level(block, b.start())]
+        if any(b.group("neg") and _and05_exits(block, b.end()) for b in network):
+            return True
+        if any(not b.group("neg") for b in network) and any(
+                _and05_top_level(block, e.start()) and _and05_exits(block, e.end())
+                for e in AND05_ELSE_BRANCH.finditer(block)):
+            return True
+    return False
+
+
+def _and05_early_exit(rx):
+    """An `if` whose test matches rx and whose body ends in `return`, braced or not."""
+    return lambda code: any(_and05_exits(code, m.end()) for m in rx.finditer(code))
+
+
 # Before AxeptioSDK.shutdown(): what the retry must do first, and what its absence costs.
 RETRY_POLICY = (
-    (AND05_GATE, "no AxeptioError.Network early exit before the retry"),
-    (AND05_CAP, "no attempt limit before the retry"),
-    (AND05_BACKOFF, "no backoff delay before the retry"),
-    (AND05_VALIDATED, "no validated-network wait before the retry"),
+    (lambda code: _and05_early_exit(AND05_GATE)(code) or _and05_when_gate(code),
+     "no AxeptioError.Network early exit before the retry"),
+    (_and05_early_exit(AND05_CAP), "no attempt limit before the retry"),
+    (AND05_BACKOFF.search, "no backoff delay before the retry"),
+    (AND05_VALIDATED.search, "no validated-network wait before the retry"),
 )
 
 
@@ -1677,18 +1717,18 @@ KT_CALL = re.compile(r"(?<!fun )(?<![\w>])(\w+)\s*(?:<[\w\s.,?<>*]*>)?\s*[({]")
 def _reach(lines, rel, bodies, seen=None) -> list[str]:
     """The lines, each followed by the bodies of the local functions it calls, transitively and in call order.
 
-    A call resolves to a function of the same file when there is one, else to the same-named functions elsewhere.
+    A call resolves only to a function of the same file: without types, a same-named function of another file
+    (`Uploader.guard()` for `uploader.guard()`) may be any class's, so it never lends its policy.
     """
     seen = set() if seen is None else seen
     out = []
     for line in lines:
         out.append(line)
         for name in KT_CALL.findall(line):
-            keys = [(rel, name)] if (rel, name) in bodies else sorted(k for k in bodies if k[1] == name)
-            for key in keys:
-                if key not in seen:
-                    seen.add(key)
-                    out.extend(_reach(bodies[key], key[0], bodies, seen))
+            key = (rel, name)
+            if key in bodies and key not in seen:
+                seen.add(key)
+                out.extend(_reach(bodies[key], rel, bodies, seen))
     return out
 
 
@@ -1737,7 +1777,7 @@ def _and05_missing(code) -> list[str] | None:
     if not down or not AND05_INIT.search(code, down.end()):
         return None
     before = code[:down.start()]
-    missing = [why for rx, why in RETRY_POLICY if not rx.search(before)]
+    missing = [why for holds, why in RETRY_POLICY if not holds(before)]
     if AND05_VALIDATED.search(before) and not _and05_waits(before):
         missing.append("one-shot network check, no wait until validated")
     sync = AND05_SYNC.search(code, down.end())
