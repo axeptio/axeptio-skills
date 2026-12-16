@@ -1403,6 +1403,7 @@ class SnippetTest(unittest.TestCase):
         ("gate", "        when (error) { is AxeptioError.InvalidAuthToken, is AxeptioError.Network -> Unit; else -> return }\n", "finding"),
         ("gate", '        when (error) {\n            is AxeptioError.Network -> Unit\n            is AxeptioError.InvalidAuthToken -> Log.w("t", "x")\n            else -> return\n        }\n', "finding"),
         ("gate", '        when (error) {\n            is AxeptioError.InvalidAuthToken -> Log.w("t", "x")\n            !is AxeptioError.Network -> return\n        }\n', "finding"),
+        ("gate", '        when (error) { !is AxeptioError.Network -> Log.w("t", "x"); else -> Unit }\n', "finding"),
         ("gate", "        when (error) {\n            is AxeptioError.Network -> Unit\n            is AxeptioError.InvalidAuthToken -> return\n            else -> return\n        }\n", "pass"),
         ("gate", "        when (error) {\n            is AxeptioError.Network -> Unit\n            is AxeptioError.InvalidAuthToken -> return\n        }\n", "finding"),
         ("gate", "        when (error) {\n            is AxeptioError.Network -> when (mode) {\n                Mode.A -> go()\n                else -> return\n            }\n        }\n", "finding"),
