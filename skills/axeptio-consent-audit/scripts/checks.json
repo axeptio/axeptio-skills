@@ -267,8 +267,8 @@
    "flow": "Both",
    "severity": "MEDIUM",
    "check": "`ConfigFetchFailed` handling",
-   "expected": "`shutdown()` then `initialize()` to retry; error read in `onError`",
-   "guide": "[native-android#troubleshooting](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#troubleshooting)"
+   "expected": "Retry (`shutdown()`, wait for `NotInitialized`, then `initialize()`) only after `AxeptioError.Network`, never on `InvalidAuthToken` or `ConfigurationUnavailable`; validated network awaited; attempts capped with backoff",
+   "guide": "[native-android#retry-after-configfetchfailed](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#retry-after-configfetchfailed)"
   },
   {
    "id": "AND-06",
