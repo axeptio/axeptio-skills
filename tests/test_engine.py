@@ -1398,6 +1398,23 @@ class SnippetTest(unittest.TestCase):
         ("gate", '        when (error) {\n            is AxeptioError.Network -> Unit\n            else -> Log.w("t", "x")\n        }\n', "finding"),
         ("gate", "        when (error) {\n            is AxeptioError.Network -> Unit\n            else -> if (x) { return }\n        }\n", "finding"),
         ("gate", "        when (other) {\n            is Foo -> { when (error) { is AxeptioError.Network -> Unit } }\n            else -> return\n        }\n", "finding"),
+        # Round 4 (#12 at 3f9932d, review 6368883758): every non-Network error must exit, and only
+        # an unconditional `return` is an exit.
+        ("gate", "        when (error) { is AxeptioError.InvalidAuthToken, is AxeptioError.Network -> Unit; else -> return }\n", "finding"),
+        ("gate", '        when (error) {\n            is AxeptioError.Network -> Unit\n            is AxeptioError.InvalidAuthToken -> Log.w("t", "x")\n            else -> return\n        }\n', "finding"),
+        ("gate", '        when (error) {\n            is AxeptioError.InvalidAuthToken -> Log.w("t", "x")\n            !is AxeptioError.Network -> return\n        }\n', "finding"),
+        ("gate", "        when (error) {\n            is AxeptioError.Network -> Unit\n            is AxeptioError.InvalidAuthToken -> return\n            else -> return\n        }\n", "pass"),
+        ("gate", "        when (error) {\n            is AxeptioError.Network -> Unit\n            is AxeptioError.InvalidAuthToken -> return\n        }\n", "finding"),
+        ("gate", "        when (error) {\n            is AxeptioError.Network -> when (mode) {\n                Mode.A -> go()\n                else -> return\n            }\n        }\n", "finding"),
+        ("gate", "        if (error !is AxeptioError.Network) {\n            if (verbose)\n                return\n        }\n", "finding"),
+        ("gate", '        if (error !is AxeptioError.Network) {\n            if (verbose) Log.w("t", "x") else\n                return\n        }\n', "finding"),
+        ("gate", '        if (error !is AxeptioError.Network) {\n            if (verbose) Log.w("t", "x")\n            else\n                return\n        }\n', "finding"),
+        ("gate", '        if (error !is AxeptioError.Network) {\n            if (verbose) {\n                Log.w("t", "x")\n            }\n            return\n        }\n', "pass"),
+        ("limit", "        if (attempts >= maxAttempts) {\n            if (strict)\n                return\n        }\n", "finding"),
+        ("limit", '        if (attempts >= maxAttempts) {\n            if (verbose) Log.w("t", "gave up")\n            return\n        }\n', "pass"),
+        ("limit", '        if (attempts >= maxAttempts) {\n            while (busy()) Thread.yield()\n            return\n        }\n', "pass"),
+        ("limit", "        if (attempts >= maxAttempts) {\n            for (l in listeners)\n                return\n        }\n", "finding"),
+        ("limit", "        if (attempts >= maxAttempts) {\n            if (strict)\n                if (verbose)\n                    return\n        }\n", "finding"),
         ("limit", '        if (attempts >= maxAttempts) {\n            Log.w("t", "gave up")\n            return\n        }\n', "pass"),
         ("limit", '        if (attempts >= maxAttempts) { Log.w("t", "gave up") }\n', "finding"),
     )

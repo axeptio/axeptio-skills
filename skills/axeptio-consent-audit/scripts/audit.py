@@ -1630,10 +1630,8 @@ AND05_CAP = re.compile(r"""
       | (?P<max_first> MAX ) \s* (?: <= | < | == ) \s* (?P<counter_last> COUNTER )   # MAX_ATTEMPTS <= attempts
     ) \s*\)                                                                            # then exits early
 """.replace("COUNTER", _AND05_COUNTER).replace("MAX", _AND05_MAX), re.X)
-# `when (error) { … }`: a negative branch that exits, or a Network branch next to an `else` that exits.
+# `when (error) { … }`: see _and05_when_gate.
 AND05_WHEN = re.compile(r"\b when \s*\(\s* [\w.]+ \s*\) \s* (?P<open> \{ )", re.X)
-AND05_NETWORK_BRANCH = re.compile(r"(?P<neg> ! )? \b is \s+ (?:[\w.]+\.)? AxeptioError \s*\.\s* Network \s* ->", re.X)
-AND05_ELSE_BRANCH = re.compile(r"\b else \s* ->", re.X)
 AND05_BACKOFF = re.compile(r"\b delay \s*\( | \.postDelayed \s*\( | \b Thread \s*\.\s* sleep \s*\(", re.X)
 AND05_VALIDATED = re.compile(r"\b NET_CAPABILITY_VALIDATED \b", re.X)
 AND05_CALLBACK = re.compile(r"\b (?P<register> registerDefaultNetworkCallback | registerNetworkCallback | requestNetwork ) \s*\(", re.X)
@@ -1643,33 +1641,82 @@ AND05_INIT = re.compile(r"\b AxeptioSDK \s*\.\s* initialize \s*\(", re.X)
 AND05_SYNC = re.compile(r"\b NotInitialized \b", re.X)
 
 
+AND05_HEADER = re.compile(r"(?:\belse\s+)?\b(?:if|for|while)\s*(?P<open>\()")
+
+
+def _and05_open(statement) -> bool:
+    """The statement continues on the next line: a control header without its body, or a dangling `else`."""
+    if re.search(r"\belse$", statement):
+        return True
+    m = AND05_HEADER.match(statement)
+    if not m:
+        return False
+    rest = statement[_args(statement, m.start("open"))[1]:].strip()
+    return not rest or _and05_open(rest)
+
+
+def _and05_statements(body) -> list[str]:
+    """The statements of a block body, split at depth 0 only; a header and the line it governs are one statement."""
+    statements, depth, start = [], 0, 0
+    for k, ch in enumerate(body + "\n"):
+        if ch in "([{":
+            depth += 1
+        elif ch in ")]}":
+            depth -= 1
+        elif not depth and ch in ";\n":
+            part = body[start:k].strip()
+            start = k + 1
+            if not part:
+                continue
+            if statements and _and05_open(statements[-1]):
+                statements[-1] += " " + part
+            else:
+                statements.append(part)
+    return statements
+
+
 def _and05_exits(code, i) -> bool:
-    """The code from i ends in `return`: a bare statement or the last one of its `{ }` block."""
+    """The code from i ends in an unconditional `return`: a bare statement or the last one of its `{ }` block."""
     body = _and05_body(code, i).strip()
     if body.startswith("{"):
         body = body[1:-1]
-    statements = [part.strip() for part in re.split(r"[;\n]", body) if part.strip()]
+    statements = _and05_statements(body)
     return bool(statements) and re.fullmatch(r"return(?:@\w+)?", statements[-1]) is not None
 
 
-def _and05_top_level(block, at) -> bool:
-    """Position `at` of a `{ }` block sits in the block itself, not in a nested one."""
-    depth = 0
-    for ch in block[1:at]:
-        depth += ch in "([{"
-        depth -= ch in ")]}"
-    return depth == 0
+def _and05_branches(code, open_at) -> list[tuple[str, int]]:
+    """The top-level branches of the `when` block opened at open_at: (condition, index of its body)."""
+    end = _args(code, open_at)[1] - 1
+    branches, i = [], open_at + 1
+    while True:
+        arrow = re.compile(r"->").search(code, i, end)
+        if not arrow:
+            return branches
+        condition = code[i:arrow.start()].strip(" \t\n;")
+        branches.append((condition, arrow.end()))
+        i = _and05_span(code, arrow.end())[1]
+
+
+AND05_NETWORK = r"(?:[\w.]+\.)?AxeptioError\s*\.\s*Network"
 
 
 def _and05_when_gate(code) -> bool:
+    """A `when (error)` that lets only AxeptioError.Network through.
+
+    Either its first branch is `!is AxeptioError.Network` and exits, or one branch is `is AxeptioError.Network`
+    alone and every other branch, an `else` among them, exits. First match wins, so a branch before the negative
+    one, or a second condition next to Network, lets that error through to the retry.
+    """
     for m in AND05_WHEN.finditer(code):
-        block = code[m.start("open"):_args(code, m.start("open"))[1]]
-        network = [b for b in AND05_NETWORK_BRANCH.finditer(block) if _and05_top_level(block, b.start())]
-        if any(b.group("neg") and _and05_exits(block, b.end()) for b in network):
+        branches = _and05_branches(code, m.start("open"))
+        if not branches:
+            continue
+        first, body = branches[0]
+        if re.fullmatch(r"!is\s+" + AND05_NETWORK, first) and _and05_exits(code, body):
             return True
-        if any(not b.group("neg") for b in network) and any(
-                _and05_top_level(block, e.start()) and _and05_exits(block, e.end())
-                for e in AND05_ELSE_BRANCH.finditer(block)):
+        network = [b for b in branches if re.fullmatch(r"is\s+" + AND05_NETWORK, b[0])]
+        others = [b for b in branches if b not in network]
+        if network and any(c == "else" for c, _ in others) and all(_and05_exits(code, at) for _, at in others):
             return True
     return False
 
@@ -1732,11 +1779,11 @@ def _reach(lines, rel, bodies, seen=None) -> list[str]:
     return out
 
 
-def _and05_body(text, i) -> str:
-    """The code from i: a `{ }` block, or one expression up to the end of its statement."""
+def _and05_span(text, i) -> tuple[int, int]:
+    """Where the code from i starts and ends: a `{ }` block, or one expression up to the end of its statement."""
     j = len(text) - len(text[i:].lstrip(" \t"))
     if text[j:j + 1] == "{":
-        return text[j:_args(text, j)[1]]
+        return j, _args(text, j)[1]
     depth = 0
     for k in range(j, len(text)):
         ch = text[k]
@@ -1745,10 +1792,16 @@ def _and05_body(text, i) -> str:
         elif ch in ")]}":
             depth -= 1
             if depth < 0:
-                return text[j:k]
+                return j, k
         elif not depth and (ch in "\n;" or re.match(r"\belse\b", text[k:]) and not re.match(r"\w", text[k - 1])):
-            return text[j:k]
-    return text[j:]
+            return j, k
+    return j, len(text)
+
+
+def _and05_body(text, i) -> str:
+    """The code from i: a `{ }` block, or one expression up to the end of its statement."""
+    j, k = _and05_span(text, i)
+    return text[j:k]
 
 
 def _and05_handler(text, at) -> str | None:
