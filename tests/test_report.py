@@ -7,7 +7,7 @@ import unittest
 from contextlib import redirect_stdout
 from unittest import mock
 
-from _paths import FIXTURES
+from _paths import FIXTURES, REFERENCES
 
 import audit
 import report
@@ -47,6 +47,13 @@ class ReportTest(unittest.TestCase):
         text = report.render(doc(res("AUTH-01")), None, "2026-12-01", "aaa1111", "demo")
         self.assertIn("- Guide: headless-cmp-client `v0.2.0`\n", text)
         self.assertNotIn("330e460", text)
+
+    # MSK-593 (#6, thread 4961289063): the template names guide_ref, a release tag, not a commit.
+    def test_template_guide_line_names_a_tag(self):
+        guide = [l for l in (REFERENCES / "report-template.md").read_text().splitlines() if l.startswith("- Guide:")]
+        self.assertEqual(len(guide), 1)
+        self.assertIn("headless-cmp-client `<tag>`", guide[0])
+        self.assertNotIn("<commit>", guide[0])
 
     def test_first_run_is_new(self):
         text = report.render(doc(res("AUTH-02"), res("AND-02", file="b.kt")), None, "2026-12-01", "aaa1111", "demo")

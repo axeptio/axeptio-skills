@@ -1363,6 +1363,50 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual(self.and05(self.retry_starter().replace(self.AWAIT_NETWORK, wait)),
                          "finding:app/src/AxeptioStarter.kt")
 
+    # MSK-593 (#6, thread 4961288975): registering a callback is no wait; its handler must read the
+    # validated capability before it resumes the retry.
+    def callback_wait(self, handler):
+        return ("    private suspend fun awaitValidatedNetwork() {\n"
+                "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return\n"
+                "        suspendCancellableCoroutine<Unit> { cont ->\n"
+                "            val callback = object : ConnectivityManager.NetworkCallback() {\n"
+                + handler +
+                "            }\n"
+                "            cm.registerDefaultNetworkCallback(callback)\n        }\n    }\n")
+
+    def test_config_fetch_failed_unrelated_callback_with_a_one_shot_check_is_a_finding(self):
+        on_lost = ("                override fun onLost(network: Network) {\n"
+                   "                    Log.d(\"net\", \"lost\")\n                }\n")
+        rows = self.and05_rows({"app/src/AxeptioStarter.kt":
+                                self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(on_lost))})
+        self.assertEqual([(r["outcome"], r["file"]) for r in rows], [("finding", "app/src/AxeptioStarter.kt")])
+        self.assertIn("one-shot", rows[0]["evidence"])
+
+    def test_config_fetch_failed_callback_resuming_before_validation_is_a_finding(self):
+        for name, handler in (
+            ("resumes on any network", "                override fun onAvailable(network: Network) {\n"
+                                       "                    cont.resume(Unit)\n                }\n"),
+            ("reads after resuming", "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                                     "                    cont.resume(Unit)\n"
+                                     "                    Log.d(\"net\", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED).toString())\n"
+                                     "                }\n"),
+            ("never resumes", "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                              "                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) Log.d(\"net\", \"ok\")\n"
+                              "                }\n"),
+        ):
+            with self.subTest(name):
+                text = self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(handler))
+                self.assertEqual(self.and05(text), "finding:app/src/AxeptioStarter.kt")
+
+    def test_config_fetch_failed_callback_reading_validated_through_a_helper_passes(self):
+        handler = ("                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                   "                    if (caps.isValidated() && cont.isActive) cont.resume(Unit)\n                }\n")
+        text = self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(handler)
+                                            + "    private fun NetworkCapabilities?.isValidated() =\n"
+                                              "        this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true\n")
+        self.assertEqual(self.and05(text), "pass")
+
     def test_config_fetch_failed_not_initialized_wait_after_initialize_is_a_finding(self):
         text = self.retry_starter().replace(
             "            AxeptioSDK.shutdown()\n" + self.SYNC + "            initializeSdk()\n",
@@ -1431,8 +1475,13 @@ class SnippetTest(unittest.TestCase):
                 "        if (s instanceof ConsentStatus.ConfigFetchFailed) {\n"
                 "            if (!(error instanceof AxeptioError.Network)) {\n                Log.w(\"t\", \"x\");\n                return;\n            }\n"
                 "            if (attempts >= MAX_ATTEMPTS) {\n                return;\n            }\n"
-                "            attempts++;\n            cm.registerDefaultNetworkCallback(callback); // NET_CAPABILITY_VALIDATED\n"
+                "            attempts++;\n"
                 "            boolean ok = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);\n"
+                # MSK-593: the callback must read the validated state before it releases the retry.
+                "            cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {\n"
+                "                @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities c) {\n"
+                "                    if (c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) online.countDown();\n"
+                "                }\n            });\n            online.await();\n"
                 "            Thread.sleep(2000);\n            AxeptioSDK.shutdown();\n"
                 "            awaitStatus(ConsentStatus.NotInitialized);\n            AxeptioSDK.initialize(app, config);\n"
                 "        }\n    }\n}\n")

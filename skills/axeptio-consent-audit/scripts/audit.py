@@ -1817,21 +1817,66 @@ def _and05_handler(text, at) -> str | None:
     return None
 
 
-def _and05_waits(code) -> bool:
-    """A wait until the network is validated: a network callback, or a loop whose condition reads the validated state."""
-    if AND05_CALLBACK.search(code):
+# A NetworkCallback method that sees the network change, and the calls that let a waiting retry go on.
+AND05_ON_NETWORK = re.compile(r"""
+    \b (?:fun|void) \s+ on(?:Available|CapabilitiesChanged|LinkPropertiesChanged|BlockedStatusChanged) \s* (?P<args> \( )
+""", re.X)
+AND05_RESUME = re.compile(r"\b (?:resume|resumeWith|trySend|send|offer|complete|countDown) \s* (?P<args> \( )", re.X)
+
+
+def _and05_validators(bodies, rel) -> frozenset:
+    """Names of the functions of rel that read NET_CAPABILITY_VALIDATED, directly or through one another."""
+    own = {name: "\n".join(lines) for (r, name), lines in bodies.items() if r == rel}
+    names: set = set()
+    grew = True
+    while grew:
+        grew = False
+        for name, body in own.items():
+            if name not in names and (AND05_VALIDATED.search(body)
+                                      or any(n in names for n in KT_CALL.findall(body))):
+                names.add(name)
+                grew = True
+    return frozenset(names)
+
+
+def _and05_callback_waits(code, validators=frozenset()) -> bool:
+    """A registered network callback whose handler reads the validated state before it resumes the retry.
+
+    The read is NET_CAPABILITY_VALIDATED or a call to a function of the file that reads it; it may sit in the
+    resume call's arguments (`trySend(caps.isValidated())`). A handler that resumes on any network, or reads
+    the state only after resuming, lets the retry run offline.
+    """
+    if not AND05_CALLBACK.search(code):
+        return False
+    alts = [AND05_VALIDATED.pattern] + [rf"(?<![\w]){re.escape(n)}\s*\(" for n in sorted(validators)]
+    reads = re.compile("|".join(f"(?:{a})" for a in alts), re.X)
+    for m in AND05_ON_NETWORK.finditer(code):
+        after = _args(code, m.start("args"))[1]
+        rest = re.match(r"\s*(?::\s*Unit\s*)?(?P<eq>=)?", code[after:])
+        body = _and05_body(code, after + rest.end())
+        resume = AND05_RESUME.search(body)
+        read = reads.search(body)
+        if resume and read and read.start() < _args(body, resume.start("args"))[1]:
+            return True
+    return False
+
+
+def _and05_waits(code, validators=frozenset()) -> bool:
+    """A wait until the network is validated: a network callback that checks validation before resuming,
+    or a loop whose condition reads the validated state."""
+    if _and05_callback_waits(code, validators):
         return True
     return any(re.search(r"(?i)validated", "".join(_args(code, m.start("cond"))[0])) for m in AND05_WHILE.finditer(code))
 
 
-def _and05_missing(code) -> list[str] | None:
+def _and05_missing(code, validators=frozenset()) -> list[str] | None:
     """The policy steps the retry lacks, or None when it does not call AxeptioSDK.shutdown() then initialize()."""
     down = AND05_SHUTDOWN.search(code)
     if not down or not AND05_INIT.search(code, down.end()):
         return None
     before = code[:down.start()]
     missing = [why for holds, why in RETRY_POLICY if not holds(before)]
-    if AND05_VALIDATED.search(before) and not _and05_waits(before):
+    if AND05_VALIDATED.search(before) and not _and05_waits(before, validators):
         missing.append("one-shot network check, no wait until validated")
     sync = AND05_SYNC.search(code, down.end())
     if not (sync and AND05_INIT.search(code, sync.end())):
@@ -1855,7 +1900,7 @@ def c_and05(c: Ctx):
             if scope is None:
                 bad.setdefault(rel, []).append((hit, "ConfigFetchFailed outside a `when` branch or `if` test: no retry traced"))
                 continue
-            missing = _and05_missing("\n".join(_reach(scope.split("\n"), rel, bodies)))
+            missing = _and05_missing("\n".join(_reach(scope.split("\n"), rel, bodies)), _and05_validators(bodies, rel))
             if missing is None:
                 bad.setdefault(rel, []).append((hit, "ConfigFetchFailed without AxeptioSDK.shutdown() then initialize()"))
             elif missing:
