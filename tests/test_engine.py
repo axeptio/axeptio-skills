@@ -1553,7 +1553,10 @@ class SnippetTest(unittest.TestCase):
                 self.assertEqual(got, "pass" if want == "pass" else "finding:app/src/AxeptioStarter.kt")
 
     def test_config_fetch_failed_java_braced_gate_passes(self):
-        java = ("import io.axeptio.sdk.AxeptioSDK;\nclass Main {\n    void onStatus(ConsentStatus s) {\n"
+        java = ("import io.axeptio.sdk.AxeptioSDK;\nclass Main {\n"
+                # MSK-595: countDown() releases the retry only on a CountDownLatch the file declares.
+                "    private final CountDownLatch online = new CountDownLatch(1);\n"
+                "    void onStatus(ConsentStatus s) {\n"
                 "        if (s instanceof ConsentStatus.ConfigFetchFailed) {\n"
                 "            if (!(error instanceof AxeptioError.Network)) {\n                Log.w(\"t\", \"x\");\n                return;\n            }\n"
                 "            if (attempts >= MAX_ATTEMPTS) {\n                return;\n            }\n"
@@ -1569,8 +1572,85 @@ class SnippetTest(unittest.TestCase):
                 "        }\n    }\n}\n")
         self.assertEqual([r["outcome"] for r in self.and05_rows({"app/src/Main.java": java})], ["pass"])
 
+    # MSK-595 (#19, review 6393063699): four callback shapes that never release the retry on a validated network.
+    REGISTER = "cm.registerDefaultNetworkCallback(cb)"
+    OK = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { cont.resume(Unit) }"
+
+    @staticmethod
+    def callback_object(body):
+        return ("object : ConnectivityManager.NetworkCallback() {\n"
+                " override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {\n"
+                + body + "\n }\n}")
+
+    def test_and05_guarded_resume_of_the_registered_callback_waits(self):
+        self.assertTrue(audit._and05_callback_waits("val cb = " + self.callback_object(self.OK) + "\n" + self.REGISTER))
+
+    def test_and05_unrelated_send_under_the_guard_is_no_resume(self):
+        # Thread 4963548548: `send`/`offer`/`complete` are generic names; only a waiting primitive releases the retry.
+        for call in ('analytics.send("validated")', "events.offer(Unit)", "job.complete()", "tracker.countDown()",
+                     'send("validated")'):
+            with self.subTest(call):
+                body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { " + call + " }"
+                code = "val cb = " + self.callback_object(body) + "\n" + self.REGISTER
+                self.assertFalse(audit._and05_callback_waits(code))
+
+    def test_and05_send_to_a_waiting_primitive_of_the_file_resumes(self):
+        for decl, call in (("val ready = Channel<Unit>(Channel.CONFLATED)", "ready.trySend(Unit)"),
+                           ("private val ready = CompletableDeferred<Unit>()", "ready.complete(Unit)"),
+                           ("val latch = CountDownLatch(1)", "latch.countDown()"),
+                           ("private final CountDownLatch latch = new CountDownLatch(1);", "latch.countDown()")):
+            with self.subTest(call):
+                body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { " + call + " }"
+                code = "val cb = " + self.callback_object(body) + "\n" + self.REGISTER
+                self.assertFalse(audit._and05_callback_waits(code))
+                self.assertTrue(audit._and05_callback_waits(code, text=decl + "\n" + code))
+
+    def test_and05_send_of_a_callback_flow_resumes(self):
+        body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { trySend(Unit) }"
+        code = "callbackFlow {\nval cb = " + self.callback_object(body) + "\n" + self.REGISTER + "\n}"
+        self.assertTrue(audit._and05_callback_waits(code))
+
+    def test_and05_send_beside_an_unrelated_callback_flow_is_no_resume(self):
+        # #20 (thread 4964370473): only the flow that encloses the registration owns a bare `send`.
+        body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { trySend(Unit) }"
+        code = "val cb = " + self.callback_object(body) + "\n" + self.REGISTER
+        for name, flow in (("before", "callbackFlow { awaitClose() }\n" + code),
+                           ("after", code + "\nchannelFlow<Unit> { send(Unit) }")):
+            with self.subTest(name):
+                self.assertFalse(audit._and05_callback_waits(flow))
+        self.assertFalse(audit._and05_callback_waits(code, text="val f = callbackFlow { awaitClose() }\n" + code))
+
+    def test_and05_reassignment_in_a_closed_block_is_not_ignored(self):
+        # Thread 4963548623: `cb = …` in a closed block replaces the outer object; only a `val`/`var` there shadows it.
+        code = ("var cb = " + self.callback_object(self.OK) + "\nrun { cb = " + self.callback_object("cont.resume(Unit)")
+                + " }\n" + self.REGISTER)
+        self.assertFalse(audit._and05_callback_waits(code))
+
+    def test_and05_literal_first_comparison_keeps_its_polarity(self):
+        # Thread 4963548677: `false == read` and `true != read` are negated reads.
+        for cond, want in (("false == caps.hasCapability(NET_CAPABILITY_VALIDATED)", False),
+                           ("true != caps.hasCapability(NET_CAPABILITY_VALIDATED)", False),
+                           ("true == caps.hasCapability(NET_CAPABILITY_VALIDATED)", True),
+                           ("false != caps.hasCapability(NET_CAPABILITY_VALIDATED)", True),
+                           ("cont.isActive && false == caps.hasCapability(NET_CAPABILITY_VALIDATED)", False)):
+            with self.subTest(cond):
+                code = "val cb = " + self.callback_object("if (" + cond + ") { cont.resume(Unit) }") + "\n" + self.REGISTER
+                self.assertEqual(audit._and05_callback_waits(code), want)
+
+    def test_and05_extension_helper_on_another_receiver_is_no_validated_read(self):
+        # Thread 4963548731: an extension helper reads validation only on a NetworkCapabilities receiver.
+        helper = ("    private fun NetworkCapabilities?.isValidated() =\n"
+                  "        this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true\n")
+        for receiver, want in (("status", "finding:app/src/AxeptioStarter.kt"), ("caps", "pass"),
+                               ("cm.getNetworkCapabilities(network)?", "pass")):
+            with self.subTest(receiver):
+                handler = (self.CAPS + "                    if (" + receiver + ".isValidated()) cont.resume(Unit)\n"
+                           "                }\n")
+                text = self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(handler) + helper)
+                self.assertEqual(self.and05(text), want)
+
     def test_and05_rule_change_retires_old_findings(self):
-        self.assertEqual(audit.REVISION.get("AND-05"), 2)
+        self.assertEqual(audit.REVISION.get("AND-05"), 3)
 
     def test_auth_token_value_in_a_log_is_masked(self):
         with tempfile.TemporaryDirectory() as d:

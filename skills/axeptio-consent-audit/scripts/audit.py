@@ -26,7 +26,7 @@ HERE = pathlib.Path(__file__).resolve().parent
 CATALOGUE = json.loads((HERE / "checks.json").read_text())
 CHECK_DEFS = {c["id"]: c for c in CATALOGUE["checks"]}
 # Bump a check's revision when its logic changes, so old findings become RETIRED, not FIXED.
-REVISION: dict[str, int] = {"AUTH-04": 6, "AND-02": 2, "AND-05": 2}
+REVISION: dict[str, int] = {"AUTH-04": 6, "AND-02": 2, "AND-05": 3}
 
 SOURCE = {".kt", ".java", ".swift", ".m", ".mm"}
 BUILD = {".gradle", ".kts", ".toml", ".properties", ".xml", ".plist", ".pbxproj", ".resolved", ".xcconfig"}
@@ -1821,11 +1821,55 @@ def _and05_handler(text, at) -> str | None:
 AND05_ON_NETWORK = re.compile(r"""
     \b (?:fun|void) \s+ on(?:Available|CapabilitiesChanged|LinkPropertiesChanged|BlockedStatusChanged) \s* (?P<args> \( )
 """, re.X)
-AND05_RESUME = re.compile(r"\b (?:resume|resumeWith|trySend|send|offer|complete|countDown) \s* (?P<args> \( )", re.X)
+AND05_RESUME = re.compile(r"""
+    (?: (?P<recv> \w+ ) \s* \?? \. \s* )? \b (?P<call> resume|resumeWith|trySend|send|offer|complete|countDown ) \s* (?P<args> \( )
+""", re.X)
+# The waiting primitive each non-continuation call releases. `send`, `offer` and `complete` are generic names
+# (`analytics.send(…)`): they release the retry only on a receiver the file declares as that primitive.
+AND05_PRIMITIVE = {"trySend": r"(?:Send)?Channel", "send": r"(?:Send)?Channel", "offer": r"(?:Send)?Channel",
+                   "complete": r"CompletableDeferred", "countDown": r"CountDownLatch"}
 
 
-def _and05_validators(bodies, rel) -> frozenset:
-    """Names of the functions of rel that read NET_CAPABILITY_VALIDATED, directly or through one another."""
+def _and05_declared(decls, name, kind) -> bool:
+    """name is declared as a kind: Kotlin `val name: Kind…`, `val name = Kind(…)`, or Java `Kind<…> name`."""
+    n = re.escape(name)
+    return re.search(rf"\b(?:val|var)\s+{n}\s*(?::[^=\n]*\b{kind}\b|=\s*{kind}\b)"
+                     rf"|\b{kind}\s*(?:<[^<>\n]*>)?\s+{n}\b", decls) is not None
+
+
+# A flow builder whose producer scope owns a bare `trySend`/`send`/`offer`.
+AND05_FLOW = re.compile(r"\b (?:callbackFlow|channelFlow) \s* (?:<[^<>\n]*>)? \s* (?P<open> \{ )", re.X)
+
+
+def _and05_in_flow(code, at) -> bool:
+    """The code at `at` sits in the block of a `callbackFlow { }` or `channelFlow { }`."""
+    return any(m.start("open") < at < _args(code, m.start("open"))[1] for m in AND05_FLOW.finditer(code, 0, at))
+
+
+def _and05_resumes(decls, flow=False):
+    """Whether a piece of code lets the waiting retry go on, given the code its receivers are declared in.
+
+    A continuation's `resume`/`resumeWith`; a `send`/`complete`/`countDown` on a Channel, CompletableDeferred or
+    CountDownLatch of the file; a bare `trySend`/`send`/`offer` when flow says the registration sits in a
+    `callbackFlow`/`channelFlow` block, never because some other flow appears in the file.
+    """
+    def resumes(code, pos=0) -> bool:
+        for m in AND05_RESUME.finditer(code, pos):
+            kind = AND05_PRIMITIVE.get(m["call"])
+            if kind is None:
+                return True
+            if m["recv"] is None:
+                if flow and m["call"] in ("trySend", "send", "offer"):
+                    return True
+            elif _and05_declared(decls, m["recv"], kind):
+                return True
+        return False
+    return resumes
+
+
+def _and05_validators(bodies, rel, text="") -> dict:
+    """The functions of rel that read NET_CAPABILITY_VALIDATED, directly or through one another, each with the
+    receiver type of its extension (`fun NetworkCapabilities?.isValidated()`), or None for a plain function."""
     own = {name: "\n".join(lines) for (r, name), lines in bodies.items() if r == rel}
     names: set = set()
     grew = True
@@ -1836,15 +1880,20 @@ def _and05_validators(bodies, rel) -> frozenset:
                                       or any(n in names for n in KT_CALL.findall(body))):
                 names.add(name)
                 grew = True
-    return frozenset(names)
+    receivers = {}
+    for name in names:
+        ext = re.search(rf"\bfun\s+(?:<[^>\n]*>\s*)?(?P<type>[\w.]+)(?:<[^>\n]*>)?\??\s*\.\s*{re.escape(name)}\s*\(", text)
+        receivers[name] = ext["type"].rsplit(".", 1)[-1] if ext else None
+    return receivers
 
 
 # A NetworkCallback object literal: Kotlin `object : ConnectivityManager.NetworkCallback() {`, Java `new …() {`.
 AND05_CALLBACK_OBJECT = r"(?:object\s*:\s*|new\s+)?[\w.]*NetworkCallback\s*\(\s*\)\s*(?P<open>\{)"
 
 
-def _and05_registered(code) -> list[str]:
-    """The bodies of the callback objects passed to a registration call: inline, or through the variable they are assigned to."""
+def _and05_registered(code) -> list[tuple[str, int]]:
+    """The bodies of the callback objects passed to a registration call, inline or through the variable they are
+    assigned to, each with where its registration starts."""
     bodies = []
     for m in AND05_CALLBACK.finditer(code):
         args, close = _args(code, m.end() - 1)
@@ -1854,15 +1903,16 @@ def _and05_registered(code) -> list[str]:
             name = re.fullmatch(r"\s*(?:this\s*\.\s*)?(\w+)\s*", arg)
             if name:
                 opens += _and05_assigned(code, name.group(1), m.start())
-        bodies += [code[o:_args(code, o)[1]] for o in opens]
+        bodies += [(code[o:_args(code, o)[1]], m.start()) for o in opens]
     return bodies
 
 
 def _and05_assigned(code, name, at) -> list[int]:
     """Where the object assigned to name opens: the nearest assignment before at whose block still encloses at.
 
-    A later assignment, or one in a block closed before at, is another variable or another value. When the
-    nearest assignment is not a callback object (`callback = other`), the registered object is unknown.
+    A later assignment is another value. A declaration in a block closed before at is another variable, but a
+    plain reassignment there (`run { callback = … }`) may replace the object: the registered object is unknown.
+    When the nearest assignment is not a callback object (`callback = other`), it is unknown too.
     """
     for d in reversed(list(re.finditer(rf"(?<![\w.])(?:this\s*\.\s*)?\b{name}\s*(?::\s*[\w.?<>]+\s*)?=(?!=)\s*", code[:at]))):
         depth = 0
@@ -1870,24 +1920,35 @@ def _and05_assigned(code, name, at) -> list[int]:
             depth += (ch == "{") - (ch == "}")
             if depth < 0:
                 break
-        else:
-            obj = re.compile(AND05_CALLBACK_OBJECT).match(code, d.end())
-            return [obj.start("open")] if obj else []
+        if depth < 0:
+            if AND05_DECLARATION.search(code, max(0, d.start() - 200), d.start()):
+                continue
+            return []
+        obj = re.compile(AND05_CALLBACK_OBJECT).match(code, d.end())
+        return [obj.start("open")] if obj else []
     return []
 
 
+# What makes an assignment a declaration: Kotlin `val`/`var`, or a Java type (`final NetworkCallback cb =`).
+AND05_DECLARATION = re.compile(r"(?:\b(?:val|var)|(?<![\w.])[A-Z][\w.]*(?:<[^<>\n]*>)?)\s+$")
+
+
 def _and05_positive(cond, read) -> bool:
-    """The operand holding the read is true when the network is validated: no `!` before it, no `== false` or `!= true` after."""
+    """The operand holding the read is true when the network is validated: no `!` before it, no `== false` or
+    `!= true` after it, no `false ==` or `true !=` before it."""
     before = re.split(r"&&|\|\|", cond[:read.start()])[-1]
     after = re.split(r"&&|\|\|", cond[read.end():])[0]
     negated = re.search(r"!(?!=)", before) is not None
-    compared = re.search(r"(==|!=)\s*(true|false)\b", after)
-    if compared and (compared.group(1) == "==") != (compared.group(2) == "true"):
-        negated = not negated
+    compared = [(m.group(1), m.group(2)) for m in [re.search(r"(==|!=)\s*(true|false)\b", after)] if m]
+    # `before` ends inside the read's receiver (`caps.hasCapability(`): the literal is the last comparison in it.
+    compared += [(m.group(2), m.group(1)) for m in [re.search(r"\b(true|false)\s*(==|!=)(?!.*(?:==|!=))", before, re.S)] if m]
+    for op, literal in compared:
+        if (op == "==") != (literal == "true"):
+            negated = not negated
     return not negated
 
 
-def _and05_guarded(body, reads) -> bool:
+def _and05_guarded(body, reads, resumes) -> bool:
     """A resume reached only on a validated network.
 
     Either inside an `if` whose condition requires the validated read (`v && …`, never `v || …`), or after an
@@ -1900,47 +1961,77 @@ def _and05_guarded(body, reads) -> bool:
         if not read:
             continue
         if _and05_positive(cond, read):
-            if "||" not in cond and AND05_RESUME.search(_and05_body(body, close)):
+            if "||" not in cond and resumes(_and05_body(body, close)):
                 return True
-        elif "&&" not in cond and _and05_exits(body, close) and AND05_RESUME.search(body, _and05_span(body, close)[1]):
+        elif "&&" not in cond and _and05_exits(body, close) and resumes(body, _and05_span(body, close)[1]):
             return True
     return False
 
 
-def _and05_callback_waits(code, validators=frozenset()) -> bool:
+def _and05_typed(code, params, kind) -> list[str]:
+    """The names typed kind: a parameter of the handler (`caps: Kind`, `Kind c`), a variable declared with that
+    type, or, for NetworkCapabilities, one assigned from getNetworkCapabilities(…)."""
+    k = re.escape(kind)
+    names = re.findall(rf"(\w+)\s*:\s*{k}\b", params) + re.findall(rf"\b{k}\s+(\w+)", params)
+    names += re.findall(rf"\b(?:val|var)\s+(\w+)\s*:\s*{k}\b", code)
+    if kind == "NetworkCapabilities":
+        names += re.findall(r"\b(?:val|var)\s+(\w+)\s*(?::[^=\n]*)?=[^\n]*\bgetNetworkCapabilities\s*\(", code)
+    return sorted(set(names))
+
+
+def _and05_reads(code, params, validators) -> re.Pattern:
+    """A validated read in a handler: NET_CAPABILITY_VALIDATED, a plain helper of the file that reads it, or an
+    extension helper called on a receiver of its type (`caps.isValidated()`, never `status.isValidated()`)."""
+    alts = [AND05_VALIDATED.pattern]
+    kinds = validators if isinstance(validators, dict) else dict.fromkeys(validators)
+    for name, kind in sorted(kinds.items()):
+        call = rf"{re.escape(name)}\s*\("
+        if kind is None:
+            alts.append(rf"(?<![\w]){call}")
+            continue
+        receivers = [rf"(?<![\w.]){re.escape(n)}" for n in _and05_typed(code, params, kind)]
+        if kind == "NetworkCapabilities":
+            receivers.append(r"\bgetNetworkCapabilities\s*\([^()]*\)")
+        if receivers:
+            alts.append(rf"(?:{'|'.join(receivers)})\s*!*\??\.\s*{call}")
+    return re.compile("|".join(f"(?:{a})" for a in alts), re.X)
+
+
+def _and05_callback_waits(code, validators=frozenset(), text="") -> bool:
     """A registered network callback whose handler resumes the retry only once the network is validated.
 
     The read is NET_CAPABILITY_VALIDATED or a call to a function of the file that reads it. The handler must
     belong to a callback object passed to the registration, and the read must guard its resume: a handler
-    that resumes on any network, or reads the state without acting on it, lets the retry run offline.
+    that resumes on any network, or reads the state without acting on it, lets the retry run offline. The
+    resume must release a waiting primitive, declared in code or in the file's text.
     """
-    alts = [AND05_VALIDATED.pattern] + [rf"(?<![\w]){re.escape(n)}\s*\(" for n in sorted(validators)]
-    reads = re.compile("|".join(f"(?:{a})" for a in alts), re.X)
-    for callback in _and05_registered(code):
+    for callback, at in _and05_registered(code):
+        resumes = _and05_resumes(code + "\n" + text, _and05_in_flow(code, at))
         for m in AND05_ON_NETWORK.finditer(callback):
             after = _args(callback, m.start("args"))[1]
+            reads = _and05_reads(code, callback[m.start("args"):after], validators)
             rest = re.match(r"\s*(?::\s*Unit\s*)?=?", callback[after:])
-            if _and05_guarded(_and05_body(callback, after + rest.end()), reads):
+            if _and05_guarded(_and05_body(callback, after + rest.end()), reads, resumes):
                 return True
     return False
 
 
-def _and05_waits(code, validators=frozenset()) -> bool:
+def _and05_waits(code, validators=frozenset(), text="") -> bool:
     """A wait until the network is validated: a network callback that checks validation before resuming,
     or a loop whose condition reads the validated state."""
-    if _and05_callback_waits(code, validators):
+    if _and05_callback_waits(code, validators, text):
         return True
     return any(re.search(r"(?i)validated", "".join(_args(code, m.start("cond"))[0])) for m in AND05_WHILE.finditer(code))
 
 
-def _and05_missing(code, validators=frozenset()) -> list[str] | None:
+def _and05_missing(code, validators=frozenset(), text="") -> list[str] | None:
     """The policy steps the retry lacks, or None when it does not call AxeptioSDK.shutdown() then initialize()."""
     down = AND05_SHUTDOWN.search(code)
     if not down or not AND05_INIT.search(code, down.end()):
         return None
     before = code[:down.start()]
     missing = [why for holds, why in RETRY_POLICY if not holds(before)]
-    if AND05_VALIDATED.search(before) and not _and05_waits(before, validators):
+    if AND05_VALIDATED.search(before) and not _and05_waits(before, validators, text):
         missing.append("one-shot network check, no wait until validated")
     sync = AND05_SYNC.search(code, down.end())
     if not (sync and AND05_INIT.search(code, sync.end())):
@@ -1964,7 +2055,8 @@ def c_and05(c: Ctx):
             if scope is None:
                 bad.setdefault(rel, []).append((hit, "ConfigFetchFailed outside a `when` branch or `if` test: no retry traced"))
                 continue
-            missing = _and05_missing("\n".join(_reach(scope.split("\n"), rel, bodies)), _and05_validators(bodies, rel))
+            missing = _and05_missing("\n".join(_reach(scope.split("\n"), rel, bodies)),
+                                     _and05_validators(bodies, rel, text), text)
             if missing is None:
                 bad.setdefault(rel, []).append((hit, "ConfigFetchFailed without AxeptioSDK.shutdown() then initialize()"))
             elif missing:
