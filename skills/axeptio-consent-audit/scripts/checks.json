@@ -1,5 +1,5 @@
 {
- "guide_commit": "62ed809",
+ "guide_ref": "v0.2.0",
  "checks": [
   {
    "id": "VER-01",
@@ -88,7 +88,7 @@
    ],
    "flow": "Both",
    "severity": "HIGH",
-   "check": "`staging-api.axeptio.tech`, `AxeptioEnvironment.Staging`, `.staging` reachable in release config",
+   "check": "`staging-api.axeptio.tech`, `AxeptioEnvironment.Staging`, `.staging` reachable in release config; iOS: conditions the CI build command injects (`xcodebuild … SWIFT_ACTIVE_COMPILATION_CONDITIONS=…`, `-xcconfig`, `XCODE_XCCONFIG_FILE`, fastlane `xcargs`) are not read: inspect that command",
    "expected": "Staging only in debug builds; one token per environment",
    "guide": "[onboarding#5-go-live](https://github.com/axeptio/headless-cmp-client/blob/master/docs/getting-started/onboarding.md#5-go-live)"
   },
@@ -267,8 +267,8 @@
    "flow": "Both",
    "severity": "MEDIUM",
    "check": "`ConfigFetchFailed` handling",
-   "expected": "`shutdown()` then `initialize()` to retry; error read in `onError`",
-   "guide": "[native-android#troubleshooting](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#troubleshooting)"
+   "expected": "Retry (`shutdown()`, wait for `NotInitialized`, then `initialize()`) only after `AxeptioError.Network`, never on `InvalidAuthToken` or `ConfigurationUnavailable`; validated network awaited; attempts capped with backoff",
+   "guide": "[native-android#retry-after-configfetchfailed](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#retry-after-configfetchfailed)"
   },
   {
    "id": "AND-06",

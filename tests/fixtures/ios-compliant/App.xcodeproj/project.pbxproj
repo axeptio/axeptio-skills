@@ -6,7 +6,7 @@
 		2B /* XCRemoteSwiftPackageReference "native-ios-sdk" */ = {
 			isa = XCRemoteSwiftPackageReference;
 			repositoryURL = "https://github.com/axeptio/native-ios-sdk.git";
-			requirement = { kind = upToNextMajorVersion; minimumVersion = 1.4.1; };
+			requirement = { kind = upToNextMajorVersion; minimumVersion = 1.5.0; };
 		};
 	};
 }

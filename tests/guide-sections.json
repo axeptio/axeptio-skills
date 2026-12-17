@@ -1,8 +1,11 @@
 {
- "guide_commit": "62ed809",
+ "guide_ref": "v0.2.0",
  "sections": [
   "native-android#versions", "native-android#requirements", "native-android#install", "native-android#initialise",
-  "native-android#show-consent", "native-android#read-and-share-consent", "native-android#events",
+  "native-android#keep-the-token-in-localproperties", "native-android#use-staging-in-debug-builds-only",
+  "native-android#stop-a-release-build-without-production-values",
+  "native-android#show-consent", "native-android#retry-after-configfetchfailed",
+  "native-android#read-and-share-consent", "native-android#events",
   "native-android#server-side-events", "native-android#google-consent-mode-v2", "native-android#accessibility",
   "native-android#reference", "native-android#troubleshooting",
   "native-ios#versions", "native-ios#requirements", "native-ios#install", "native-ios#initialise",

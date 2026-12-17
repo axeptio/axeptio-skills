@@ -10,7 +10,7 @@
       "identity" : "native-ios-sdk",
       "kind" : "remoteSourceControl",
       "location" : "https://github.com/axeptio/native-ios-sdk.git",
-      "state" : { "version" : "1.4.1" }
+      "state" : { "version" : "1.5.0" }
     }
   ],
   "version" : 2
