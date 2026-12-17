@@ -1817,21 +1817,130 @@ def _and05_handler(text, at) -> str | None:
     return None
 
 
-def _and05_waits(code) -> bool:
-    """A wait until the network is validated: a network callback, or a loop whose condition reads the validated state."""
-    if AND05_CALLBACK.search(code):
+# A NetworkCallback method that sees the network change, and the calls that let a waiting retry go on.
+AND05_ON_NETWORK = re.compile(r"""
+    \b (?:fun|void) \s+ on(?:Available|CapabilitiesChanged|LinkPropertiesChanged|BlockedStatusChanged) \s* (?P<args> \( )
+""", re.X)
+AND05_RESUME = re.compile(r"\b (?:resume|resumeWith|trySend|send|offer|complete|countDown) \s* (?P<args> \( )", re.X)
+
+
+def _and05_validators(bodies, rel) -> frozenset:
+    """Names of the functions of rel that read NET_CAPABILITY_VALIDATED, directly or through one another."""
+    own = {name: "\n".join(lines) for (r, name), lines in bodies.items() if r == rel}
+    names: set = set()
+    grew = True
+    while grew:
+        grew = False
+        for name, body in own.items():
+            if name not in names and (AND05_VALIDATED.search(body)
+                                      or any(n in names for n in KT_CALL.findall(body))):
+                names.add(name)
+                grew = True
+    return frozenset(names)
+
+
+# A NetworkCallback object literal: Kotlin `object : ConnectivityManager.NetworkCallback() {`, Java `new …() {`.
+AND05_CALLBACK_OBJECT = r"(?:object\s*:\s*|new\s+)?[\w.]*NetworkCallback\s*\(\s*\)\s*(?P<open>\{)"
+
+
+def _and05_registered(code) -> list[str]:
+    """The bodies of the callback objects passed to a registration call: inline, or through the variable they are assigned to."""
+    bodies = []
+    for m in AND05_CALLBACK.finditer(code):
+        args, close = _args(code, m.end() - 1)
+        inline = re.compile(AND05_CALLBACK_OBJECT).search(code, m.end(), close)
+        opens = [inline.start("open")] if inline else []
+        for arg in args:
+            name = re.fullmatch(r"\s*(?:this\s*\.\s*)?(\w+)\s*", arg)
+            if name:
+                opens += _and05_assigned(code, name.group(1), m.start())
+        bodies += [code[o:_args(code, o)[1]] for o in opens]
+    return bodies
+
+
+def _and05_assigned(code, name, at) -> list[int]:
+    """Where the object assigned to name opens: the nearest assignment before at whose block still encloses at.
+
+    A later assignment, or one in a block closed before at, is another variable or another value. When the
+    nearest assignment is not a callback object (`callback = other`), the registered object is unknown.
+    """
+    for d in reversed(list(re.finditer(rf"(?<![\w.])(?:this\s*\.\s*)?\b{name}\s*(?::\s*[\w.?<>]+\s*)?=(?!=)\s*", code[:at]))):
+        depth = 0
+        for ch in code[d.start():at]:
+            depth += (ch == "{") - (ch == "}")
+            if depth < 0:
+                break
+        else:
+            obj = re.compile(AND05_CALLBACK_OBJECT).match(code, d.end())
+            return [obj.start("open")] if obj else []
+    return []
+
+
+def _and05_positive(cond, read) -> bool:
+    """The operand holding the read is true when the network is validated: no `!` before it, no `== false` or `!= true` after."""
+    before = re.split(r"&&|\|\|", cond[:read.start()])[-1]
+    after = re.split(r"&&|\|\|", cond[read.end():])[0]
+    negated = re.search(r"!(?!=)", before) is not None
+    compared = re.search(r"(==|!=)\s*(true|false)\b", after)
+    if compared and (compared.group(1) == "==") != (compared.group(2) == "true"):
+        negated = not negated
+    return not negated
+
+
+def _and05_guarded(body, reads) -> bool:
+    """A resume reached only on a validated network.
+
+    Either inside an `if` whose condition requires the validated read (`v && …`, never `v || …`), or after an
+    `if` that returns whenever the read fails (`!v || …`, never `!v && …`).
+    """
+    for m in re.finditer(r"\bif\s*(?P<cond>\()", body):
+        parts, close = _args(body, m.start("cond"))
+        cond = "".join(parts)
+        read = reads.search(cond)
+        if not read:
+            continue
+        if _and05_positive(cond, read):
+            if "||" not in cond and AND05_RESUME.search(_and05_body(body, close)):
+                return True
+        elif "&&" not in cond and _and05_exits(body, close) and AND05_RESUME.search(body, _and05_span(body, close)[1]):
+            return True
+    return False
+
+
+def _and05_callback_waits(code, validators=frozenset()) -> bool:
+    """A registered network callback whose handler resumes the retry only once the network is validated.
+
+    The read is NET_CAPABILITY_VALIDATED or a call to a function of the file that reads it. The handler must
+    belong to a callback object passed to the registration, and the read must guard its resume: a handler
+    that resumes on any network, or reads the state without acting on it, lets the retry run offline.
+    """
+    alts = [AND05_VALIDATED.pattern] + [rf"(?<![\w]){re.escape(n)}\s*\(" for n in sorted(validators)]
+    reads = re.compile("|".join(f"(?:{a})" for a in alts), re.X)
+    for callback in _and05_registered(code):
+        for m in AND05_ON_NETWORK.finditer(callback):
+            after = _args(callback, m.start("args"))[1]
+            rest = re.match(r"\s*(?::\s*Unit\s*)?=?", callback[after:])
+            if _and05_guarded(_and05_body(callback, after + rest.end()), reads):
+                return True
+    return False
+
+
+def _and05_waits(code, validators=frozenset()) -> bool:
+    """A wait until the network is validated: a network callback that checks validation before resuming,
+    or a loop whose condition reads the validated state."""
+    if _and05_callback_waits(code, validators):
         return True
     return any(re.search(r"(?i)validated", "".join(_args(code, m.start("cond"))[0])) for m in AND05_WHILE.finditer(code))
 
 
-def _and05_missing(code) -> list[str] | None:
+def _and05_missing(code, validators=frozenset()) -> list[str] | None:
     """The policy steps the retry lacks, or None when it does not call AxeptioSDK.shutdown() then initialize()."""
     down = AND05_SHUTDOWN.search(code)
     if not down or not AND05_INIT.search(code, down.end()):
         return None
     before = code[:down.start()]
     missing = [why for holds, why in RETRY_POLICY if not holds(before)]
-    if AND05_VALIDATED.search(before) and not _and05_waits(before):
+    if AND05_VALIDATED.search(before) and not _and05_waits(before, validators):
         missing.append("one-shot network check, no wait until validated")
     sync = AND05_SYNC.search(code, down.end())
     if not (sync and AND05_INIT.search(code, sync.end())):
@@ -1855,7 +1964,7 @@ def c_and05(c: Ctx):
             if scope is None:
                 bad.setdefault(rel, []).append((hit, "ConfigFetchFailed outside a `when` branch or `if` test: no retry traced"))
                 continue
-            missing = _and05_missing("\n".join(_reach(scope.split("\n"), rel, bodies)))
+            missing = _and05_missing("\n".join(_reach(scope.split("\n"), rel, bodies)), _and05_validators(bodies, rel))
             if missing is None:
                 bad.setdefault(rel, []).append((hit, "ConfigFetchFailed without AxeptioSDK.shutdown() then initialize()"))
             elif missing:
