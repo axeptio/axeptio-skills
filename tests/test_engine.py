@@ -1363,6 +1363,132 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual(self.and05(self.retry_starter().replace(self.AWAIT_NETWORK, wait)),
                          "finding:app/src/AxeptioStarter.kt")
 
+    # MSK-593 (#6, thread 4961288975): registering a callback is no wait; its handler must read the
+    # validated capability before it resumes the retry.
+    def callback_wait(self, handler):
+        return ("    private suspend fun awaitValidatedNetwork() {\n"
+                "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return\n"
+                "        suspendCancellableCoroutine<Unit> { cont ->\n"
+                "            val callback = object : ConnectivityManager.NetworkCallback() {\n"
+                + handler +
+                "            }\n"
+                "            cm.registerDefaultNetworkCallback(callback)\n        }\n    }\n")
+
+    def test_config_fetch_failed_unrelated_callback_with_a_one_shot_check_is_a_finding(self):
+        on_lost = ("                override fun onLost(network: Network) {\n"
+                   "                    Log.d(\"net\", \"lost\")\n                }\n")
+        rows = self.and05_rows({"app/src/AxeptioStarter.kt":
+                                self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(on_lost))})
+        self.assertEqual([(r["outcome"], r["file"]) for r in rows], [("finding", "app/src/AxeptioStarter.kt")])
+        self.assertIn("one-shot", rows[0]["evidence"])
+
+    def test_config_fetch_failed_callback_resuming_before_validation_is_a_finding(self):
+        for name, handler in (
+            ("resumes on any network", "                override fun onAvailable(network: Network) {\n"
+                                       "                    cont.resume(Unit)\n                }\n"),
+            ("reads after resuming", "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                                     "                    cont.resume(Unit)\n"
+                                     "                    Log.d(\"net\", caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED).toString())\n"
+                                     "                }\n"),
+            ("never resumes", "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                              "                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) Log.d(\"net\", \"ok\")\n"
+                              "                }\n"),
+        ):
+            with self.subTest(name):
+                text = self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(handler))
+                self.assertEqual(self.and05(text), "finding:app/src/AxeptioStarter.kt")
+
+    # MSK-593 review (#19, thread 4963279125): the validating handler must belong to the registered callback.
+    def test_config_fetch_failed_validating_callback_that_is_not_registered_is_a_finding(self):
+        wait = ("    private suspend fun awaitValidatedNetwork() {\n"
+                "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return\n"
+                "        suspendCancellableCoroutine<Unit> { cont ->\n"
+                "            val unused = object : ConnectivityManager.NetworkCallback() {\n"
+                "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                "                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) cont.resume(Unit)\n"
+                "                }\n            }\n"
+                "            val callback = object : ConnectivityManager.NetworkCallback() {\n"
+                "                override fun onLost(network: Network) {\n                    Log.d(\"net\", \"lost\")\n                }\n"
+                "            }\n"
+                "            cm.registerDefaultNetworkCallback(callback)\n        }\n    }\n")
+        self.assertEqual(self.and05(self.retry_starter().replace(self.AWAIT_NETWORK, wait)),
+                         "finding:app/src/AxeptioStarter.kt")
+
+    # MSK-593 review (#19, thread 4963389471): the registered variable is the nearest object assigned
+    # before the registration in a scope that encloses it.
+    VALIDATING = ("object : ConnectivityManager.NetworkCallback() {\n"
+                  "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                  "                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) cont.resume(Unit)\n"
+                  "                }\n            }\n")
+    LOST_ONLY = ("object : ConnectivityManager.NetworkCallback() {\n"
+                 "                override fun onLost(network: Network) {\n                    Log.d(\"net\", \"lost\")\n"
+                 "                }\n            }\n")
+    SCOPE_CASES = (
+        ("assigned in a closed block", "            run {\n            val callback = " + VALIDATING + "            }\n"
+                                       "            cm.registerDefaultNetworkCallback(callback)\n"),
+        ("assigned after the registration", "            val callback = " + LOST_ONLY
+                                            + "            cm.registerDefaultNetworkCallback(callback)\n"
+                                            "            run {\n            val callback = " + VALIDATING + "            }\n"),
+        ("shadowed before the registration", "            val callback = " + VALIDATING + "            run {\n"
+                                             "            val callback = " + LOST_ONLY
+                                             + "            cm.registerDefaultNetworkCallback(callback)\n            }\n"),
+        # MSK-593 review (#19, review 6392964813): a reassignment replaces the object before the registration.
+        ("reassigned to another value", "            var callback: ConnectivityManager.NetworkCallback = " + VALIDATING
+                                        + "            callback = lostOnly\n"
+                                        "            cm.registerDefaultNetworkCallback(callback)\n"),
+        ("reassigned to another object", "            var callback: ConnectivityManager.NetworkCallback = " + VALIDATING
+                                         + "            callback = " + LOST_ONLY
+                                         + "            cm.registerDefaultNetworkCallback(callback)\n"),
+    )
+
+    def test_config_fetch_failed_registered_callback_resolves_in_scope(self):
+        for name, body in self.SCOPE_CASES:
+            with self.subTest(name):
+                wait = ("    private suspend fun awaitValidatedNetwork() {\n"
+                        "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                        "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return\n"
+                        "        suspendCancellableCoroutine<Unit> { cont ->\n" + body + "        }\n    }\n")
+                self.assertEqual(self.and05(self.retry_starter().replace(self.AWAIT_NETWORK, wait)),
+                                 "finding:app/src/AxeptioStarter.kt")
+
+    def test_config_fetch_failed_callback_object_passed_inline_passes(self):
+        wait = self.AWAIT_NETWORK.replace("            val callback = object", "            cm.registerDefaultNetworkCallback(object")
+        wait = wait.replace("            }\n            cm.registerDefaultNetworkCallback(callback)\n", "            })\n")
+        self.assertEqual(self.and05(self.retry_starter().replace(self.AWAIT_NETWORK, wait)), "pass")
+
+    # MSK-593 review (#19, thread 4963279216): the validated read must guard the resume, not only precede it.
+    CAPS = "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+    VALID = "caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)"
+    GUARD_CASES = (
+        ("read, then resume anyway", "                    val ok = " + VALID + "\n                    cont.resume(Unit)\n", "finding"),
+        ("negated guard", "                    if (!" + VALID + ") cont.resume(Unit)\n", "finding"),
+        ("compared to false", "                    if (" + VALID + " == false) cont.resume(Unit)\n", "finding"),
+        ("either condition", "                    if (" + VALID + " || cont.isActive) cont.resume(Unit)\n", "finding"),
+        ("log on unvalidated, then resume", "                    if (!" + VALID + ") Log.d(\"net\", \"no\")\n                    cont.resume(Unit)\n", "finding"),
+        ("exit unless both", "                    if (!" + VALID + " && cont.isActive) return\n                    cont.resume(Unit)\n", "finding"),
+        ("early exit when unvalidated", "                    if (!" + VALID + ") return\n                    cont.resume(Unit)\n", "pass"),
+        ("early exit when not true", "                    if (" + VALID + " != true || !cont.isActive) return\n                    cont.resume(Unit)\n", "pass"),
+        ("guarded block", "                    if (" + VALID + " && cont.isActive) {\n                        cont.resume(Unit)\n                    }\n", "pass"),
+        ("compared to true", "                    if (" + VALID + " == true) cont.resume(Unit)\n", "pass"),
+    )
+
+    def test_config_fetch_failed_resume_guarded_by_the_validated_read(self):
+        for name, body, want in self.GUARD_CASES:
+            with self.subTest(name):
+                handler = self.CAPS + body + "                }\n"
+                got = self.and05(self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(handler)))
+                self.assertEqual(got, "pass" if want == "pass" else "finding:app/src/AxeptioStarter.kt")
+
+    def test_config_fetch_failed_callback_reading_validated_through_a_helper_passes(self):
+        handler = ("                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                   "                    if (caps.isValidated() && cont.isActive) cont.resume(Unit)\n                }\n")
+        text = self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(handler)
+                                            + "    private fun NetworkCapabilities?.isValidated() =\n"
+                                              "        this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true\n")
+        self.assertEqual(self.and05(text), "pass")
+
     def test_config_fetch_failed_not_initialized_wait_after_initialize_is_a_finding(self):
         text = self.retry_starter().replace(
             "            AxeptioSDK.shutdown()\n" + self.SYNC + "            initializeSdk()\n",
@@ -1427,19 +1553,104 @@ class SnippetTest(unittest.TestCase):
                 self.assertEqual(got, "pass" if want == "pass" else "finding:app/src/AxeptioStarter.kt")
 
     def test_config_fetch_failed_java_braced_gate_passes(self):
-        java = ("import io.axeptio.sdk.AxeptioSDK;\nclass Main {\n    void onStatus(ConsentStatus s) {\n"
+        java = ("import io.axeptio.sdk.AxeptioSDK;\nclass Main {\n"
+                # MSK-595: countDown() releases the retry only on a CountDownLatch the file declares.
+                "    private final CountDownLatch online = new CountDownLatch(1);\n"
+                "    void onStatus(ConsentStatus s) {\n"
                 "        if (s instanceof ConsentStatus.ConfigFetchFailed) {\n"
                 "            if (!(error instanceof AxeptioError.Network)) {\n                Log.w(\"t\", \"x\");\n                return;\n            }\n"
                 "            if (attempts >= MAX_ATTEMPTS) {\n                return;\n            }\n"
-                "            attempts++;\n            cm.registerDefaultNetworkCallback(callback); // NET_CAPABILITY_VALIDATED\n"
+                "            attempts++;\n"
                 "            boolean ok = caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED);\n"
+                # MSK-593: the callback must read the validated state before it releases the retry.
+                "            cm.registerDefaultNetworkCallback(new ConnectivityManager.NetworkCallback() {\n"
+                "                @Override public void onCapabilitiesChanged(Network n, NetworkCapabilities c) {\n"
+                "                    if (c.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) online.countDown();\n"
+                "                }\n            });\n            online.await();\n"
                 "            Thread.sleep(2000);\n            AxeptioSDK.shutdown();\n"
                 "            awaitStatus(ConsentStatus.NotInitialized);\n            AxeptioSDK.initialize(app, config);\n"
                 "        }\n    }\n}\n")
         self.assertEqual([r["outcome"] for r in self.and05_rows({"app/src/Main.java": java})], ["pass"])
 
+    # MSK-595 (#19, review 6393063699): four callback shapes that never release the retry on a validated network.
+    REGISTER = "cm.registerDefaultNetworkCallback(cb)"
+    OK = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { cont.resume(Unit) }"
+
+    @staticmethod
+    def callback_object(body):
+        return ("object : ConnectivityManager.NetworkCallback() {\n"
+                " override fun onCapabilitiesChanged(n: Network, caps: NetworkCapabilities) {\n"
+                + body + "\n }\n}")
+
+    def test_and05_guarded_resume_of_the_registered_callback_waits(self):
+        self.assertTrue(audit._and05_callback_waits("val cb = " + self.callback_object(self.OK) + "\n" + self.REGISTER))
+
+    def test_and05_unrelated_send_under_the_guard_is_no_resume(self):
+        # Thread 4963548548: `send`/`offer`/`complete` are generic names; only a waiting primitive releases the retry.
+        for call in ('analytics.send("validated")', "events.offer(Unit)", "job.complete()", "tracker.countDown()",
+                     'send("validated")'):
+            with self.subTest(call):
+                body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { " + call + " }"
+                code = "val cb = " + self.callback_object(body) + "\n" + self.REGISTER
+                self.assertFalse(audit._and05_callback_waits(code))
+
+    def test_and05_send_to_a_waiting_primitive_of_the_file_resumes(self):
+        for decl, call in (("val ready = Channel<Unit>(Channel.CONFLATED)", "ready.trySend(Unit)"),
+                           ("private val ready = CompletableDeferred<Unit>()", "ready.complete(Unit)"),
+                           ("val latch = CountDownLatch(1)", "latch.countDown()"),
+                           ("private final CountDownLatch latch = new CountDownLatch(1);", "latch.countDown()")):
+            with self.subTest(call):
+                body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { " + call + " }"
+                code = "val cb = " + self.callback_object(body) + "\n" + self.REGISTER
+                self.assertFalse(audit._and05_callback_waits(code))
+                self.assertTrue(audit._and05_callback_waits(code, text=decl + "\n" + code))
+
+    def test_and05_send_of_a_callback_flow_resumes(self):
+        body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { trySend(Unit) }"
+        code = "callbackFlow {\nval cb = " + self.callback_object(body) + "\n" + self.REGISTER + "\n}"
+        self.assertTrue(audit._and05_callback_waits(code))
+
+    def test_and05_send_beside_an_unrelated_callback_flow_is_no_resume(self):
+        # #20 (thread 4964370473): only the flow that encloses the registration owns a bare `send`.
+        body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { trySend(Unit) }"
+        code = "val cb = " + self.callback_object(body) + "\n" + self.REGISTER
+        for name, flow in (("before", "callbackFlow { awaitClose() }\n" + code),
+                           ("after", code + "\nchannelFlow<Unit> { send(Unit) }")):
+            with self.subTest(name):
+                self.assertFalse(audit._and05_callback_waits(flow))
+        self.assertFalse(audit._and05_callback_waits(code, text="val f = callbackFlow { awaitClose() }\n" + code))
+
+    def test_and05_reassignment_in_a_closed_block_is_not_ignored(self):
+        # Thread 4963548623: `cb = …` in a closed block replaces the outer object; only a `val`/`var` there shadows it.
+        code = ("var cb = " + self.callback_object(self.OK) + "\nrun { cb = " + self.callback_object("cont.resume(Unit)")
+                + " }\n" + self.REGISTER)
+        self.assertFalse(audit._and05_callback_waits(code))
+
+    def test_and05_literal_first_comparison_keeps_its_polarity(self):
+        # Thread 4963548677: `false == read` and `true != read` are negated reads.
+        for cond, want in (("false == caps.hasCapability(NET_CAPABILITY_VALIDATED)", False),
+                           ("true != caps.hasCapability(NET_CAPABILITY_VALIDATED)", False),
+                           ("true == caps.hasCapability(NET_CAPABILITY_VALIDATED)", True),
+                           ("false != caps.hasCapability(NET_CAPABILITY_VALIDATED)", True),
+                           ("cont.isActive && false == caps.hasCapability(NET_CAPABILITY_VALIDATED)", False)):
+            with self.subTest(cond):
+                code = "val cb = " + self.callback_object("if (" + cond + ") { cont.resume(Unit) }") + "\n" + self.REGISTER
+                self.assertEqual(audit._and05_callback_waits(code), want)
+
+    def test_and05_extension_helper_on_another_receiver_is_no_validated_read(self):
+        # Thread 4963548731: an extension helper reads validation only on a NetworkCapabilities receiver.
+        helper = ("    private fun NetworkCapabilities?.isValidated() =\n"
+                  "        this?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true\n")
+        for receiver, want in (("status", "finding:app/src/AxeptioStarter.kt"), ("caps", "pass"),
+                               ("cm.getNetworkCapabilities(network)?", "pass")):
+            with self.subTest(receiver):
+                handler = (self.CAPS + "                    if (" + receiver + ".isValidated()) cont.resume(Unit)\n"
+                           "                }\n")
+                text = self.retry_starter().replace(self.AWAIT_NETWORK, self.callback_wait(handler) + helper)
+                self.assertEqual(self.and05(text), want)
+
     def test_and05_rule_change_retires_old_findings(self):
-        self.assertEqual(audit.REVISION.get("AND-05"), 2)
+        self.assertEqual(audit.REVISION.get("AND-05"), 3)
 
     def test_auth_token_value_in_a_log_is_masked(self):
         with tempfile.TemporaryDirectory() as d:
