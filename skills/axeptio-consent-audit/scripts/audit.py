@@ -1861,16 +1861,18 @@ def _and05_registered(code) -> list[str]:
 def _and05_assigned(code, name, at) -> list[int]:
     """Where the object assigned to name opens: the nearest assignment before at whose block still encloses at.
 
-    A later assignment, or one in a block closed before at, is another variable or another value.
+    A later assignment, or one in a block closed before at, is another variable or another value. When the
+    nearest assignment is not a callback object (`callback = other`), the registered object is unknown.
     """
-    for d in reversed(list(re.finditer(rf"\b{name}\s*(?::\s*[\w.]+\s*)?=\s*" + AND05_CALLBACK_OBJECT, code[:at]))):
+    for d in reversed(list(re.finditer(rf"(?<![\w.])(?:this\s*\.\s*)?\b{name}\s*(?::\s*[\w.?<>]+\s*)?=(?!=)\s*", code[:at]))):
         depth = 0
         for ch in code[d.start():at]:
             depth += (ch == "{") - (ch == "}")
             if depth < 0:
                 break
         else:
-            return [d.start("open")]
+            obj = re.compile(AND05_CALLBACK_OBJECT).match(code, d.end())
+            return [obj.start("open")] if obj else []
     return []
 
 

@@ -1434,6 +1434,13 @@ class SnippetTest(unittest.TestCase):
         ("shadowed before the registration", "            val callback = " + VALIDATING + "            run {\n"
                                              "            val callback = " + LOST_ONLY
                                              + "            cm.registerDefaultNetworkCallback(callback)\n            }\n"),
+        # MSK-593 review (#19, review 6392964813): a reassignment replaces the object before the registration.
+        ("reassigned to another value", "            var callback: ConnectivityManager.NetworkCallback = " + VALIDATING
+                                        + "            callback = lostOnly\n"
+                                        "            cm.registerDefaultNetworkCallback(callback)\n"),
+        ("reassigned to another object", "            var callback: ConnectivityManager.NetworkCallback = " + VALIDATING
+                                         + "            callback = " + LOST_ONLY
+                                         + "            cm.registerDefaultNetworkCallback(callback)\n"),
     )
 
     def test_config_fetch_failed_registered_callback_resolves_in_scope(self):
