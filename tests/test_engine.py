@@ -1416,6 +1416,36 @@ class SnippetTest(unittest.TestCase):
         self.assertEqual(self.and05(self.retry_starter().replace(self.AWAIT_NETWORK, wait)),
                          "finding:app/src/AxeptioStarter.kt")
 
+    # MSK-593 review (#19, thread 4963389471): the registered variable is the nearest object assigned
+    # before the registration in a scope that encloses it.
+    VALIDATING = ("object : ConnectivityManager.NetworkCallback() {\n"
+                  "                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {\n"
+                  "                    if (caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) cont.resume(Unit)\n"
+                  "                }\n            }\n")
+    LOST_ONLY = ("object : ConnectivityManager.NetworkCallback() {\n"
+                 "                override fun onLost(network: Network) {\n                    Log.d(\"net\", \"lost\")\n"
+                 "                }\n            }\n")
+    SCOPE_CASES = (
+        ("assigned in a closed block", "            run {\n            val callback = " + VALIDATING + "            }\n"
+                                       "            cm.registerDefaultNetworkCallback(callback)\n"),
+        ("assigned after the registration", "            val callback = " + LOST_ONLY
+                                            + "            cm.registerDefaultNetworkCallback(callback)\n"
+                                            "            run {\n            val callback = " + VALIDATING + "            }\n"),
+        ("shadowed before the registration", "            val callback = " + VALIDATING + "            run {\n"
+                                             "            val callback = " + LOST_ONLY
+                                             + "            cm.registerDefaultNetworkCallback(callback)\n            }\n"),
+    )
+
+    def test_config_fetch_failed_registered_callback_resolves_in_scope(self):
+        for name, body in self.SCOPE_CASES:
+            with self.subTest(name):
+                wait = ("    private suspend fun awaitValidatedNetwork() {\n"
+                        "        val cm = app.getSystemService(ConnectivityManager::class.java)\n"
+                        "        if (cm.getNetworkCapabilities(cm.activeNetwork)?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true) return\n"
+                        "        suspendCancellableCoroutine<Unit> { cont ->\n" + body + "        }\n    }\n")
+                self.assertEqual(self.and05(self.retry_starter().replace(self.AWAIT_NETWORK, wait)),
+                                 "finding:app/src/AxeptioStarter.kt")
+
     def test_config_fetch_failed_callback_object_passed_inline_passes(self):
         wait = self.AWAIT_NETWORK.replace("            val callback = object", "            cm.registerDefaultNetworkCallback(object")
         wait = wait.replace("            }\n            cm.registerDefaultNetworkCallback(callback)\n", "            })\n")

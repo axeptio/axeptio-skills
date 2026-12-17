@@ -1853,10 +1853,25 @@ def _and05_registered(code) -> list[str]:
         for arg in args:
             name = re.fullmatch(r"\s*(?:this\s*\.\s*)?(\w+)\s*", arg)
             if name:
-                opens += [d.start("open") for d in re.finditer(
-                    rf"\b{name.group(1)}\s*(?::\s*[\w.]+\s*)?=\s*" + AND05_CALLBACK_OBJECT, code)]
+                opens += _and05_assigned(code, name.group(1), m.start())
         bodies += [code[o:_args(code, o)[1]] for o in opens]
     return bodies
+
+
+def _and05_assigned(code, name, at) -> list[int]:
+    """Where the object assigned to name opens: the nearest assignment before at whose block still encloses at.
+
+    A later assignment, or one in a block closed before at, is another variable or another value.
+    """
+    for d in reversed(list(re.finditer(rf"\b{name}\s*(?::\s*[\w.]+\s*)?=\s*" + AND05_CALLBACK_OBJECT, code[:at]))):
+        depth = 0
+        for ch in code[d.start():at]:
+            depth += (ch == "{") - (ch == "}")
+            if depth < 0:
+                break
+        else:
+            return [d.start("open")]
+    return []
 
 
 def _and05_positive(cond, read) -> bool:
