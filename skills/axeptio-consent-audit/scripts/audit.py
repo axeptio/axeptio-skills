@@ -1839,25 +1839,72 @@ def _and05_validators(bodies, rel) -> frozenset:
     return frozenset(names)
 
 
-def _and05_callback_waits(code, validators=frozenset()) -> bool:
-    """A registered network callback whose handler reads the validated state before it resumes the retry.
+# A NetworkCallback object literal: Kotlin `object : ConnectivityManager.NetworkCallback() {`, Java `new …() {`.
+AND05_CALLBACK_OBJECT = r"(?:object\s*:\s*|new\s+)?[\w.]*NetworkCallback\s*\(\s*\)\s*(?P<open>\{)"
 
-    The read is NET_CAPABILITY_VALIDATED or a call to a function of the file that reads it; it may sit in the
-    resume call's arguments (`trySend(caps.isValidated())`). A handler that resumes on any network, or reads
-    the state only after resuming, lets the retry run offline.
+
+def _and05_registered(code) -> list[str]:
+    """The bodies of the callback objects passed to a registration call: inline, or through the variable they are assigned to."""
+    bodies = []
+    for m in AND05_CALLBACK.finditer(code):
+        args, close = _args(code, m.end() - 1)
+        inline = re.compile(AND05_CALLBACK_OBJECT).search(code, m.end(), close)
+        opens = [inline.start("open")] if inline else []
+        for arg in args:
+            name = re.fullmatch(r"\s*(?:this\s*\.\s*)?(\w+)\s*", arg)
+            if name:
+                opens += [d.start("open") for d in re.finditer(
+                    rf"\b{name.group(1)}\s*(?::\s*[\w.]+\s*)?=\s*" + AND05_CALLBACK_OBJECT, code)]
+        bodies += [code[o:_args(code, o)[1]] for o in opens]
+    return bodies
+
+
+def _and05_positive(cond, read) -> bool:
+    """The operand holding the read is true when the network is validated: no `!` before it, no `== false` or `!= true` after."""
+    before = re.split(r"&&|\|\|", cond[:read.start()])[-1]
+    after = re.split(r"&&|\|\|", cond[read.end():])[0]
+    negated = re.search(r"!(?!=)", before) is not None
+    compared = re.search(r"(==|!=)\s*(true|false)\b", after)
+    if compared and (compared.group(1) == "==") != (compared.group(2) == "true"):
+        negated = not negated
+    return not negated
+
+
+def _and05_guarded(body, reads) -> bool:
+    """A resume reached only on a validated network.
+
+    Either inside an `if` whose condition requires the validated read (`v && …`, never `v || …`), or after an
+    `if` that returns whenever the read fails (`!v || …`, never `!v && …`).
     """
-    if not AND05_CALLBACK.search(code):
-        return False
+    for m in re.finditer(r"\bif\s*(?P<cond>\()", body):
+        parts, close = _args(body, m.start("cond"))
+        cond = "".join(parts)
+        read = reads.search(cond)
+        if not read:
+            continue
+        if _and05_positive(cond, read):
+            if "||" not in cond and AND05_RESUME.search(_and05_body(body, close)):
+                return True
+        elif "&&" not in cond and _and05_exits(body, close) and AND05_RESUME.search(body, _and05_span(body, close)[1]):
+            return True
+    return False
+
+
+def _and05_callback_waits(code, validators=frozenset()) -> bool:
+    """A registered network callback whose handler resumes the retry only once the network is validated.
+
+    The read is NET_CAPABILITY_VALIDATED or a call to a function of the file that reads it. The handler must
+    belong to a callback object passed to the registration, and the read must guard its resume: a handler
+    that resumes on any network, or reads the state without acting on it, lets the retry run offline.
+    """
     alts = [AND05_VALIDATED.pattern] + [rf"(?<![\w]){re.escape(n)}\s*\(" for n in sorted(validators)]
     reads = re.compile("|".join(f"(?:{a})" for a in alts), re.X)
-    for m in AND05_ON_NETWORK.finditer(code):
-        after = _args(code, m.start("args"))[1]
-        rest = re.match(r"\s*(?::\s*Unit\s*)?(?P<eq>=)?", code[after:])
-        body = _and05_body(code, after + rest.end())
-        resume = AND05_RESUME.search(body)
-        read = reads.search(body)
-        if resume and read and read.start() < _args(body, resume.start("args"))[1]:
-            return True
+    for callback in _and05_registered(code):
+        for m in AND05_ON_NETWORK.finditer(callback):
+            after = _args(callback, m.start("args"))[1]
+            rest = re.match(r"\s*(?::\s*Unit\s*)?=?", callback[after:])
+            if _and05_guarded(_and05_body(callback, after + rest.end()), reads):
+                return True
     return False
 
 
