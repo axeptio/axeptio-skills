@@ -1610,6 +1610,16 @@ class SnippetTest(unittest.TestCase):
         code = "callbackFlow {\nval cb = " + self.callback_object(body) + "\n" + self.REGISTER + "\n}"
         self.assertTrue(audit._and05_callback_waits(code))
 
+    def test_and05_send_beside_an_unrelated_callback_flow_is_no_resume(self):
+        # #20 (thread 4964370473): only the flow that encloses the registration owns a bare `send`.
+        body = "if (caps.hasCapability(NET_CAPABILITY_VALIDATED)) { trySend(Unit) }"
+        code = "val cb = " + self.callback_object(body) + "\n" + self.REGISTER
+        for name, flow in (("before", "callbackFlow { awaitClose() }\n" + code),
+                           ("after", code + "\nchannelFlow<Unit> { send(Unit) }")):
+            with self.subTest(name):
+                self.assertFalse(audit._and05_callback_waits(flow))
+        self.assertFalse(audit._and05_callback_waits(code, text="val f = callbackFlow { awaitClose() }\n" + code))
+
     def test_and05_reassignment_in_a_closed_block_is_not_ignored(self):
         # Thread 4963548623: `cb = …` in a closed block replaces the outer object; only a `val`/`var` there shadows it.
         code = ("var cb = " + self.callback_object(self.OK) + "\nrun { cb = " + self.callback_object("cont.resume(Unit)")

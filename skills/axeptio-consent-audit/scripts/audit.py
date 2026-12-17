@@ -1837,14 +1837,22 @@ def _and05_declared(decls, name, kind) -> bool:
                      rf"|\b{kind}\s*(?:<[^<>\n]*>)?\s+{n}\b", decls) is not None
 
 
-def _and05_resumes(decls):
+# A flow builder whose producer scope owns a bare `trySend`/`send`/`offer`.
+AND05_FLOW = re.compile(r"\b (?:callbackFlow|channelFlow) \s* (?:<[^<>\n]*>)? \s* (?P<open> \{ )", re.X)
+
+
+def _and05_in_flow(code, at) -> bool:
+    """The code at `at` sits in the block of a `callbackFlow { }` or `channelFlow { }`."""
+    return any(m.start("open") < at < _args(code, m.start("open"))[1] for m in AND05_FLOW.finditer(code, 0, at))
+
+
+def _and05_resumes(decls, flow=False):
     """Whether a piece of code lets the waiting retry go on, given the code its receivers are declared in.
 
     A continuation's `resume`/`resumeWith`; a `send`/`complete`/`countDown` on a Channel, CompletableDeferred or
-    CountDownLatch of the file; a bare `trySend`/`send`/`offer` in a `callbackFlow`/`channelFlow`.
+    CountDownLatch of the file; a bare `trySend`/`send`/`offer` when flow says the registration sits in a
+    `callbackFlow`/`channelFlow` block, never because some other flow appears in the file.
     """
-    flow = re.search(r"\b(?:callbackFlow|channelFlow)\b", decls) is not None
-
     def resumes(code, pos=0) -> bool:
         for m in AND05_RESUME.finditer(code, pos):
             kind = AND05_PRIMITIVE.get(m["call"])
@@ -1883,8 +1891,9 @@ def _and05_validators(bodies, rel, text="") -> dict:
 AND05_CALLBACK_OBJECT = r"(?:object\s*:\s*|new\s+)?[\w.]*NetworkCallback\s*\(\s*\)\s*(?P<open>\{)"
 
 
-def _and05_registered(code) -> list[str]:
-    """The bodies of the callback objects passed to a registration call: inline, or through the variable they are assigned to."""
+def _and05_registered(code) -> list[tuple[str, int]]:
+    """The bodies of the callback objects passed to a registration call, inline or through the variable they are
+    assigned to, each with where its registration starts."""
     bodies = []
     for m in AND05_CALLBACK.finditer(code):
         args, close = _args(code, m.end() - 1)
@@ -1894,7 +1903,7 @@ def _and05_registered(code) -> list[str]:
             name = re.fullmatch(r"\s*(?:this\s*\.\s*)?(\w+)\s*", arg)
             if name:
                 opens += _and05_assigned(code, name.group(1), m.start())
-        bodies += [code[o:_args(code, o)[1]] for o in opens]
+        bodies += [(code[o:_args(code, o)[1]], m.start()) for o in opens]
     return bodies
 
 
@@ -1996,8 +2005,8 @@ def _and05_callback_waits(code, validators=frozenset(), text="") -> bool:
     that resumes on any network, or reads the state without acting on it, lets the retry run offline. The
     resume must release a waiting primitive, declared in code or in the file's text.
     """
-    resumes = _and05_resumes(code + "\n" + text)
-    for callback in _and05_registered(code):
+    for callback, at in _and05_registered(code):
+        resumes = _and05_resumes(code + "\n" + text, _and05_in_flow(code, at))
         for m in AND05_ON_NETWORK.finditer(callback):
             after = _args(callback, m.start("args"))[1]
             reads = _and05_reads(code, callback[m.start("args"):after], validators)
