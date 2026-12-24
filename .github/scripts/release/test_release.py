@@ -1,3 +1,4 @@
+import atexit
 import json
 import os
 import pathlib
@@ -56,7 +57,7 @@ class Repo(unittest.TestCase):
         (bindir / "gh").chmod(0o755)
         if Repo.template is None:
             holder = tempfile.TemporaryDirectory()
-            unittest.addModuleCleanup(holder.cleanup)
+            atexit.register(holder.cleanup)
             Repo.template = pathlib.Path(holder.name)
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", holder.name + "/key"], check=True)
         key = Repo.template / "key"
