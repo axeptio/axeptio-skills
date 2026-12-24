@@ -39,6 +39,9 @@ class Workflows(unittest.TestCase):
         for name, text in BOT.items():
             self.assertEqual(text.count("actions/checkout@"), text.count("persist-credentials: false"), name)
 
+    def test_auto_release_reads_the_commit_that_triggered_it(self):
+        self.assertEqual(re.findall(r"\n          ref: (.*)", WORKFLOWS["auto-release.yml"]), ["${{ github.sha }}"])
+
     def test_scripts_receive_values_through_env(self):
         for name, text in BOT.items():
             for run in re.findall(r"run: (.*)", text):

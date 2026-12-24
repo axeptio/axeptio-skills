@@ -38,23 +38,18 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         with:
-          ref: main
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
           ref: ${{ github.sha }}
-          path: .automation
+          fetch-depth: 0
           persist-credentials: false
       - name: Authenticate git
         env:
           GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
-        run: .automation/.github/scripts/release/git-auth.sh
+        run: .github/scripts/release/git-auth.sh
       - name: Read the version and notes from the changelog
         id: version
         env:
           NOTES_FILE: ${{ runner.temp }}/notes.md
-        run: .automation/.github/scripts/release/resolve-version.sh
+        run: .github/scripts/release/resolve-version.sh
       - name: Import the signing key
         uses: crazy-max/ghaction-import-gpg@2dc316deee8e90f13e1a351ab510b4d5bc0c82cd # v7.0.0
         with:
@@ -69,16 +64,16 @@ jobs:
         env:
           GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
-        run: .automation/.github/scripts/release/create-tag.sh
+        run: .github/scripts/release/create-tag.sh
       - name: Publish the GitHub Release
         env:
           GH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
           NOTES_FILE: ${{ runner.temp }}/notes.md
-        run: .automation/.github/scripts/release/publish-release.sh
+        run: .github/scripts/release/publish-release.sh
       - name: Open or update the sync-back PR into develop
         env:
           GH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
           GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
           VERSION: ${{ steps.version.outputs.version }}
-        run: .automation/.github/scripts/release/sync-back.sh
+        run: .github/scripts/release/sync-back.sh
