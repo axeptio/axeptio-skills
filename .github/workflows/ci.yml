@@ -14,6 +14,8 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
@@ -36,6 +38,10 @@ jobs:
           PY
       - name: Function coverage
         run: python .github/scripts/function_coverage.py coverage.json --fail-under 90
+      - name: Install git-cliff
+        run: .github/scripts/release/install-git-cliff.sh
+      - name: Release automation tests
+        run: python -m unittest discover -s .github/scripts/release -v
       - name: Plugin manifest is valid JSON
         run: python -m json.tool .claude-plugin/marketplace.json > /dev/null
       - name: Check out the guide at the pinned release tag
@@ -44,5 +50,6 @@ jobs:
           repository: axeptio/headless-cmp-client
           ref: v0.2.0
           path: .guide
+          persist-credentials: false
       - name: Guide links resolve and guide sections match the rules snapshot
         run: python .github/scripts/check_links.py .guide --sections tests/guide-sections.json
