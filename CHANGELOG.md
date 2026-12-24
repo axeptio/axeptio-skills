@@ -6,20 +6,20 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- **audit:** AND-05 checks the retry policy after `ConfigFetchFailed` on Android
-- **audit:** AUTH-04 skips Android debuggable build type source sets and iOS build conditions that never ship
+- **audit:** AND-05 checks the retry policy after `ConfigFetchFailed` on Android [MSK-546]
+- **audit:** AUTH-04 skips Android debuggable build type source sets and iOS build conditions that never ship [MSK-555] [MSK-556] [MSK-557]
 
 ### Changed
 
-- **skills:** target native SDK 1.5.0 and guide `v0.2.0`, pinned by release tag; HDR-11 is retired
-- **integrate:** link the Android staging and token setup section of the guide
+- **skills:** target native SDK 1.5.0 and guide `v0.2.0`, pinned by release tag; HDR-11 is retired [MSK-531] [MSK-545]
+- **integrate:** link the Android staging and token setup section of the guide [MSK-528]
 - **docs:** security policy and code owners
 
 ### Fixed
 
-- **audit:** AND-02 follows calls from `Application.onCreate`, in Kotlin and Java, and ignores comments and strings
-- **audit:** AUTH-04 ignores test source sets and iOS test targets, and keeps its finding when a build file cannot be read
-- **audit:** AND-05 counts a network callback only when it reads validation before resuming the retry
+- **audit:** AND-02 follows calls from `Application.onCreate`, in Kotlin and Java, and ignores comments and strings [MSK-527]
+- **audit:** AUTH-04 ignores test source sets and iOS test targets, and keeps its finding when a build file cannot be read [MSK-526] [MSK-535]
+- **audit:** AND-05 counts a network callback only when it reads validation before resuming the retry [MSK-593] [MSK-595]
 
 ## [1.5.0] - 2026-12-04
 
