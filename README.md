@@ -72,7 +72,7 @@ Good to know:
 
 - **Late fix:** merge it into `develop` and run `create-release-pr.yml` again the same day. It updates the open pull request and replaces its branch, so commits pushed to that branch are lost.
 - **Older release pull request:** a run on another day opens a new one and warns about the old one. Close the old one.
-- **Failed run:** fix the cause and start the same workflow again. It skips what already exists. `create-release-pr.yml` also fails if `develop` moves while it runs. No new release starts while the last version in `CHANGELOG.md` has no tag.
+- **Failed run:** fix the cause and start the same workflow again. It skips what already exists. `create-release-pr.yml` also fails if `develop` moves while it runs. No new release starts while the last version in `CHANGELOG.md` has no tag. The same goes for a `v*` tag that is not part of the last release: find out who created it, then delete it.
 - **Hotfix:** a `hotfix/<name>` merge opens a sync-back pull request, but creates no tag. To release it at once, add the `CHANGELOG.md` section and the version bump to the hotfix.
 - **Commit messages are public:** each commit becomes a changelog line, without squashing. `feat` bumps the minor version, a breaking change the major, and the other types the patch. `ci`, `test` and `style` commits are left out.
 - **Existing tag:** `auto-release.yml` keeps a tag only if it points at the release commit and the release key signed it. `.github/release-accepted-tags` lists the exceptions, by name and full commit sha.
