@@ -93,7 +93,7 @@ class Workflows(unittest.TestCase):
             self.assertNotRegex(body, r"git-cliff|next-version|write-notes|curl|pip|npm", str(job))
 
     def test_publish_checks_the_artifact_before_anything_else(self):
-        checks = {"create-release-pr.yml": ["load-artifact", "create-branch", "apply-changelog"],
+        checks = {"create-release-pr.yml": ["load-artifact", "check-source", "create-branch", "apply-changelog"],
                   "auto-release.yml": ["load-artifact", "check-release"]}
         for name, first in checks.items():
             with self.subTest(name=name):

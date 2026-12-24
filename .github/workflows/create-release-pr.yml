@@ -117,6 +117,8 @@ jobs:
         env:
           ARTIFACT_DIR: ${{ runner.temp }}/release
         run: .automation/.github/scripts/release/load-artifact.sh
+      - name: Check again that develop is not behind main
+        run: .automation/.github/scripts/release/check-source.sh
       - name: Create or reset the release branch
         id: branch
         run: .automation/.github/scripts/release/create-branch.sh
