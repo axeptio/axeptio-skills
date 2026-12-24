@@ -58,7 +58,28 @@ Axeptio maintains these skills. We do not accept issues or pull requests from ou
 
 ## Maintainers
 
-Open pull requests against `develop`. `main` is what the plugin installs: it changes only through a release pull request from `develop` (or a `hotfix/<name>` branch), merged with a merge commit. The `Main source guard` check enforces this. `guide_ref` always pins a release tag of the guide, created on its `master` branch.
+Open pull requests against `develop`. `main` is what the plugin installs: it changes only through a release pull request from `release/YYYY-MM-DD` (or from `develop` or a `hotfix/<name>` branch), merged with a merge commit. The `Main source guard` check enforces this. `guide_ref` always pins a release tag of the guide, created on its `master` branch.
+
+### Releases
+
+A maintainer approves and merges each release. The rest is automated:
+
+1. Every Monday at 08:00 UTC, `create-release-pr.yml` opens the release pull request into `main`, with the new `CHANGELOG.md` section and the version bump in `marketplace.json`. To release sooner, run the workflow by hand from `main`. If there is nothing to release, it opens nothing.
+2. Review the pull request and merge it with a merge commit.
+3. `auto-release.yml` then creates the signed tag, the GitHub Release and a sync-back pull request into `develop`. Merge that one with a merge commit too: the next release fails while `develop` is behind `main`.
+
+Good to know:
+
+- **Late fix:** merge it into `develop` and run `create-release-pr.yml` again the same day. It updates the open pull request and replaces its branch, so commits pushed to that branch are lost.
+- **Older release pull request:** a run on another day opens a new one and warns about the old one. Close the old one.
+- **Failed run:** fix the cause and run the same workflow again. It skips what already exists. No new release starts while the last version in `CHANGELOG.md` has no tag.
+- **Hotfix:** a `hotfix/<name>` merge opens a sync-back pull request, but creates no tag. To release it at once, add the `CHANGELOG.md` section and the version bump to the hotfix.
+- **Commit messages are public:** each commit becomes a changelog line, without squashing. `feat` bumps the minor version, a breaking change the major, and the other types the patch. `ci`, `test` and `style` commits are left out.
+- **Pause:** delete `.github/release-automation-enabled` from `main`.
+
+The logic lives in `.github/scripts/release/` and the changelog rules in `cliff.toml`. Test them with `python3 -m unittest discover -s .github/scripts/release` (needs [git-cliff](https://git-cliff.org) and `jq`).
+
+### Changes to the skills
 
 Keep `SKILL.md` short: checks and steps live in `references/`, and every row links to a guide section.
 
