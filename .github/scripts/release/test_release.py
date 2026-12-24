@@ -139,14 +139,11 @@ class GitAuth(Repo):
         return r.stdout
 
     def test_offers_the_token_to_github_only_and_never_stores_it(self):
-        self.run_script("git-auth.sh", GIT_AUTH_TOKEN="s3cret")
-        self.run_script("git-auth.sh", GIT_AUTH_TOKEN="s3cret")
+        self.run_script("git-auth.sh")
+        self.run_script("git-auth.sh")
         self.assertIn("password=s3cret", self.ask("github.com"))
         self.assertNotIn("s3cret", self.ask("example.com"))
         self.assertNotIn("s3cret", (self.work / ".git/config").read_text())
-
-    def test_fails_without_a_token(self):
-        self.run_script("git-auth.sh", code=1)
 
 
 class CheckSource(Repo):

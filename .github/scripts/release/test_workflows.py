@@ -4,7 +4,7 @@ import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
 WORKFLOWS = {p.name: p.read_text() for p in (HERE.parents[1] / "workflows").glob("*.yml")}
-BOT = {name: text for name, text in WORKFLOWS.items() if "secrets.BOT_" in text}
+BOT = {name: text for name, text in WORKFLOWS.items() if re.search(r"\bsecrets\b", text)}
 
 UNSAFE_LOG = re.compile(r"set -[a-z]*x|xtrace|bash -[a-z]*x|GIT_TRACE|GIT_CURL_VERBOSE|GH_DEBUG|printenv|toJSON\(")
 
@@ -111,6 +111,40 @@ class Workflows(unittest.TestCase):
             self.assertIn("\n      GNUPGHOME: /dev/shm/release-gnupg\n", publish, name)
             self.assertRegex(publish, r"\n        if: always\(\)\n        run: \S+/remove-key\.sh\n$", name)
 
+    def test_the_token_comes_from_the_app_and_covers_this_repository_only(self):
+        for job, body in PRIVILEGED.items():
+            with self.subTest(job=job):
+                step = [s for s in body.split("\n      - ") if "actions/create-github-app-token@" in s]
+                self.assertEqual(len(step), 1)
+                self.assertIn("\n        id: token\n", step[0])
+                self.assertEqual(dict(re.findall(r"^          ([\w-]+): (.*)", step[0], re.M)), {
+                    "client-id": "${{ vars.RELEASE_APP_CLIENT_ID }}",
+                    "private-key": "${{ secrets.RELEASE_APP_PRIVATE_KEY }}",
+                    "repositories": "axeptio-skills",
+                    "permission-contents": "write",
+                    "permission-pull-requests": "write",
+                    "permission-workflows": "write",
+                })
+                self.assertEqual(set(re.findall(r"\bsecrets\b\S*", body)),
+                                 {"secrets.RELEASE_APP_PRIVATE_KEY", "secrets.RELEASE_GPG_PRIVATE_KEY"})
+
+    def test_only_steps_that_authenticate_receive_the_token(self):
+        needs = {"create-tag": {"GIT_AUTH_TOKEN"}, "publish-release": {"GH_TOKEN"},
+                 "sync-back": {"GH_TOKEN", "GIT_AUTH_TOKEN"}, "publish-pr": {"GH_TOKEN", "GIT_AUTH_TOKEN"}}
+        seen = set()
+        for job, body in PRIVILEGED.items():
+            for step in body.split("\n      - ")[1:]:
+                script = re.search(r"/([a-z-]+)\.sh", step)
+                name = script[1] if script else None
+                with self.subTest(job=job, step=step.splitlines()[0]):
+                    self.assertEqual(set(re.findall(r"(\w+_TOKEN): ", step)), needs.get(name, set()))
+                    for value in re.findall(r"_TOKEN: (.*)", step):
+                        self.assertEqual(value, "${{ steps.token.outputs.token }}")
+                    self.assertEqual("steps.token" in step, name in needs)
+                if name in needs:
+                    seen.add(name)
+        self.assertEqual(seen, set(needs))
+
     def test_secrets_are_set_on_steps_only(self):
         for name, text in BOT.items():
             for line in text.splitlines():
@@ -145,7 +179,7 @@ class Workflows(unittest.TestCase):
     def test_bot_jobs_use_only_actions_from_github(self):
         checkout = "actions/checkout"
         allowed = {"gate": {checkout}, "build": {checkout, "actions/upload-artifact"},
-                   "publish": {checkout, "actions/download-artifact"}}
+                   "publish": {checkout, "actions/download-artifact", "actions/create-github-app-token"}}
         for name, text in BOT.items():
             for job, body in jobs(text).items():
                 self.assertEqual(set(re.findall(r"uses: (\S+)@", body)), allowed[job], f"{name} {job}")

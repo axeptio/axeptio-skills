@@ -131,17 +131,25 @@ jobs:
         run: .automation/.github/scripts/release/bump-version.sh
       - name: Import the signing key
         env:
-          GPG_PRIVATE_KEY: ${{ secrets.BOT_GPG_PRIVATE_KEY }}
-          BOT_EMAIL: ${{ secrets.BOT_EMAIL }}
+          GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          BOT_EMAIL: ${{ vars.RELEASE_BOT_EMAIL }}
         run: .automation/.github/scripts/release/import-key.sh
       - name: Authenticate git
-        env:
-          GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
         run: .automation/.github/scripts/release/git-auth.sh
+      - name: Create a token for this repository
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: axeptio-skills
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
       - name: Push the release branch and open or update the PR
         env:
-          GH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
-          GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GIT_AUTH_TOKEN: ${{ steps.token.outputs.token }}
           BRANCH_NAME: ${{ steps.branch.outputs.branch_name }}
           VERSION: ${{ steps.artifact.outputs.version }}
           NOTES_FILE: ${{ runner.temp }}/release/notes.md

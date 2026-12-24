@@ -90,28 +90,36 @@ jobs:
         run: .github/scripts/release/check-release.sh
       - name: Import the signing key
         env:
-          GPG_PRIVATE_KEY: ${{ secrets.BOT_GPG_PRIVATE_KEY }}
-          BOT_EMAIL: ${{ secrets.BOT_EMAIL }}
+          GPG_PRIVATE_KEY: ${{ secrets.RELEASE_GPG_PRIVATE_KEY }}
+          BOT_EMAIL: ${{ vars.RELEASE_BOT_EMAIL }}
         run: .github/scripts/release/import-key.sh
       - name: Authenticate git
-        env:
-          GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
         run: .github/scripts/release/git-auth.sh
+      - name: Create a token for this repository
+        id: token
+        uses: actions/create-github-app-token@acaece7d8da19e4b5d04e168913c70a76932682e # v3.5.0
+        with:
+          client-id: ${{ vars.RELEASE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.RELEASE_APP_PRIVATE_KEY }}
+          repositories: axeptio-skills
+          permission-contents: write
+          permission-pull-requests: write
+          permission-workflows: write
       - name: Create or check the signed tag
         env:
-          GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          GIT_AUTH_TOKEN: ${{ steps.token.outputs.token }}
           VERSION: ${{ steps.artifact.outputs.version }}
         run: .github/scripts/release/create-tag.sh
       - name: Publish the GitHub Release
         env:
-          GH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
           VERSION: ${{ steps.artifact.outputs.version }}
           NOTES_FILE: ${{ runner.temp }}/release/notes.md
         run: .github/scripts/release/publish-release.sh
       - name: Open or update the sync-back PR into develop
         env:
-          GH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
-          GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
+          GH_TOKEN: ${{ steps.token.outputs.token }}
+          GIT_AUTH_TOKEN: ${{ steps.token.outputs.token }}
           VERSION: ${{ steps.artifact.outputs.version }}
         run: .github/scripts/release/sync-back.sh
       - name: Remove the signing key
