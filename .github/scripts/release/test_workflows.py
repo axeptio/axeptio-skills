@@ -2,11 +2,48 @@ import pathlib
 import re
 import unittest
 
-WORKFLOWS = {p.name: p.read_text() for p in (pathlib.Path(__file__).resolve().parents[2] / "workflows").glob("*.yml")}
+HERE = pathlib.Path(__file__).resolve().parent
+WORKFLOWS = {p.name: p.read_text() for p in (HERE.parents[1] / "workflows").glob("*.yml")}
 BOT = {name: text for name, text in WORKFLOWS.items() if "secrets.BOT_" in text}
+
+UNSAFE_LOG = re.compile(r"set -[a-z]*x|xtrace|bash -[a-z]*x|GIT_TRACE|GIT_CURL_VERBOSE|GH_DEBUG|printenv|toJSON\(")
+
+
+def jobs(text):
+    parts = re.split(r"\n  ([\w-]+):\n", text.split("\njobs:", 1)[1])
+    return dict(zip(parts[1::2], parts[2::2]))
+
+
+PRIVILEGED = {(name, job): body for name, text in WORKFLOWS.items()
+              for job, body in jobs(text).items() if re.search(r"\bsecrets\b", body)}
+
+
+class LogSafety(unittest.TestCase):
+    def test_the_pattern_catches_every_way_to_leak(self):
+        for line in ("set -x", "set -euxo pipefail", "set -o xtrace", "bash -x a.sh", "export GIT_TRACE=1",
+                     "GIT_TRACE_CURL=1 git push", "GIT_CURL_VERBOSE=1", "GH_DEBUG=api", "printenv",
+                     "${{ toJSON(secrets) }}"):
+            self.assertRegex(line, UNSAFE_LOG)
+        self.assertNotRegex("set -euo pipefail", UNSAFE_LOG)
+
+    def test_nothing_traces_commands_or_requests(self):
+        scripts = {p.name: p.read_text() for p in HERE.glob("*.sh")}
+        self.assertTrue(scripts)
+        for name, text in {**scripts, **WORKFLOWS}.items():
+            self.assertNotRegex(text, UNSAFE_LOG, name)
 
 
 class Workflows(unittest.TestCase):
+    def test_every_job_that_reads_a_secret_uses_the_release_environment(self):
+        self.assertEqual({name for name, _ in PRIVILEGED}, {"create-release-pr.yml", "auto-release.yml"})
+        for job, body in PRIVILEGED.items():
+            with self.subTest(job=job):
+                self.assertRegex("\n" + body, r"\n    environment: release\n")
+
+    def test_no_workflow_runs_privileged_on_outside_events(self):
+        for name, text in WORKFLOWS.items():
+            self.assertNotRegex(text, r"pull_request_target|workflow_run|issue_comment|secrets: inherit", name)
+
     def test_the_release_workflows_exist(self):
         self.assertEqual(set(BOT), {"create-release-pr.yml", "auto-release.yml"})
 

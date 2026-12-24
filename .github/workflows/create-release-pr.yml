@@ -32,6 +32,7 @@ jobs:
     needs: gate
     if: needs.gate.outputs.enabled == 'true'
     runs-on: ubuntu-24.04
+    environment: release
     env:
       SOURCE_BRANCH: develop
       TARGET_BRANCH: main
