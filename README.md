@@ -72,12 +72,33 @@ Good to know:
 
 - **Late fix:** merge it into `develop` and run `create-release-pr.yml` again the same day. It updates the open pull request and replaces its branch, so commits pushed to that branch are lost.
 - **Older release pull request:** a run on another day opens a new one and warns about the old one. Close the old one.
-- **Failed run:** fix the cause and run the same workflow again. It skips what already exists. No new release starts while the last version in `CHANGELOG.md` has no tag.
+- **Failed run:** fix the cause and start the same workflow again. It skips what already exists. `create-release-pr.yml` also fails if `develop` moves while it runs. No new release starts while the last version in `CHANGELOG.md` has no tag.
 - **Hotfix:** a `hotfix/<name>` merge opens a sync-back pull request, but creates no tag. To release it at once, add the `CHANGELOG.md` section and the version bump to the hotfix.
 - **Commit messages are public:** each commit becomes a changelog line, without squashing. `feat` bumps the minor version, a breaking change the major, and the other types the patch. `ci`, `test` and `style` commits are left out.
+- **Existing tag:** `auto-release.yml` keeps a tag only if it points at the release commit and the release key signed it. `.github/release-accepted-tags` lists the exceptions, by name and full commit sha.
 - **Pause:** delete `.github/release-automation-enabled` from `main`.
 
-The logic lives in `.github/scripts/release/` and the changelog rules in `cliff.toml`. Test them with `python3 -m unittest discover -s .github/scripts/release` (needs [git-cliff](https://git-cliff.org) and `jq`).
+The logic lives in `.github/scripts/release/` and the changelog rules in `cliff.toml`. Test them with `python3 -m unittest discover -s .github/scripts/release` (needs [git-cliff](https://git-cliff.org), `gpg` and `jq`).
+
+#### Release credentials
+
+This repository and its run logs are public, so the credentials are out of reach of everything except `main`. Both workflows build without secrets, then a `publish` job checks the result, signs and pushes. Only that job uses the `release` environment.
+
+An admin sets this up once, in this order:
+
+1. Create the environment `release`. Under "Deployment branches and tags", select "Selected branches and tags" and allow the branch `main` only. Do this before you add any secret.
+2. Install a GitHub App on this repository, with write access to contents, pull requests and workflows. Each run creates a token for this repository only, which expires after one hour at most.
+3. Add the App as a bypass actor on the `tags` ruleset.
+4. Add these to the environment, not to the repository or the organization:
+
+| Name                      | Kind     | Value                                                       |
+| ------------------------- | -------- | ----------------------------------------------------------- |
+| `RELEASE_APP_CLIENT_ID`   | Variable | Client ID of the App                                        |
+| `RELEASE_APP_PRIVATE_KEY` | Secret   | Private key of the App (PEM)                                |
+| `RELEASE_GPG_PRIVATE_KEY` | Secret   | Signing key of the bot, ASCII-armored, without a passphrase |
+| `RELEASE_BOT_EMAIL`       | Variable | Email of the bot, as written in the signing key             |
+
+GitHub shows the commits and tags as verified only if the bot's GitHub account has the public key and has verified that email address. If you replace the signing key, keep the old public key on the account.
 
 ### Changes to the skills
 

@@ -627,7 +627,7 @@ class SyncBack(Repo):
 class InstallGitCliff(Repo):
     def install(self, code):
         curl = self.tmp / "bin/curl"
-        curl.write_text('#!/bin/sh\nfor last; do :; done\necho tampered > "$last"\n')
+        curl.write_text('#!/bin/sh\nfor last; do :; done\nmkdir -p t\necho tampered > t/git-cliff\ntar -czf "$last" t\n')
         curl.chmod(0o755)
         path = self.tmp / "path"
         path.write_text("")
@@ -637,6 +637,7 @@ class InstallGitCliff(Repo):
     def test_refuses_an_archive_with_another_checksum(self):
         self.assertEqual(self.install(code=1), "")
         self.assertIn("FAILED", self.log)
+        self.assertFalse((self.tmp / "t").exists())
 
 
 @unittest.skipUnless(shutil.which("git-cliff") or os.environ.get("CI"), "git-cliff is not installed")
