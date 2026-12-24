@@ -1,6 +1,7 @@
 import json
 import re
 import shutil
+import unittest
 
 from test_release import ROOT, Repo
 
@@ -12,6 +13,8 @@ class Install(Repo):
         self.version = "v" + re.search(r"^## \[(.+?)\]", (ROOT / "CHANGELOG.md").read_text(), re.M)[1]
         self.released = self.git("rev-parse", "HEAD")
         shutil.copy(ROOT / "CHANGELOG.md", self.work)
+        (self.work / ".github").mkdir()
+        (self.work / ".github/release-accepted-tags").write_text(f"{self.version} {self.released}\n")
         self.commit("ci(release): add the release automation")
         self.merge = self.merge_to_main()
 
@@ -52,3 +55,8 @@ class Changelog(Repo):
         self.assertEqual(versions[0], manifest["plugins"][0]["version"])
         self.assertEqual(versions[-2:], ["1.6.0", "1.5.0"])
 
+
+class AcceptedTags(unittest.TestCase):
+    def test_only_the_hand_made_tag_is_accepted(self):
+        self.assertEqual((ROOT / ".github/release-accepted-tags").read_text(),
+                         "v1.6.0 0965959c4b0593c77913005f15fd3e96983a75a1\n")

@@ -59,10 +59,12 @@ class Repo(unittest.TestCase):
             atexit.register(holder.cleanup)
             Repo.template = pathlib.Path(holder.name)
             subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", holder.name + "/key"], check=True)
+            (Repo.template / "signers").write_text(
+                "bot@example.com " + (Repo.template / "key.pub").read_text())
         key = Repo.template / "key"
         (self.tmp / "gitconfig").write_text(
             "[user]\nname = bot\nemail = bot@example.com\nsigningkey = %s\n"
-            "[gpg]\nformat = ssh\n[init]\ndefaultBranch = main\n[advice]\ndetachedHead = false\n" % key)
+            "[gpg]\nformat = ssh\n[gpg \"ssh\"]\nallowedSignersFile = %s\n[init]\ndefaultBranch = main\n[advice]\ndetachedHead = false\n" % (key, Repo.template / "signers"))
         self.env = {
             "PATH": f"{bindir}:{os.environ['PATH']}",
             "HOME": str(self.tmp),
@@ -315,10 +317,75 @@ class CreateTag(Repo):
         self.assertIn("BEGIN SSH SIGNATURE", self.git("cat-file", "tag", "v1.1.0"))
         self.assertEqual(self.remote("refs/tags/v1.1.0"), self.git("rev-parse", "v1.1.0"))
 
-    def test_keeps_an_existing_tag(self):
-        before = self.remote("refs/tags/v1.0.0")
+    def released(self):
+        self.commit("chore: update changelog for v1.1.0", CHANGELOG_md=LOG)
+        return self.merge_to_main()
+
+    def tag(self, *args):
+        self.git("tag", "-f", *args)
+        self.git("push", "-q", "origin", "v1.1.0")
+        self.git("tag", "-d", "v1.1.0")
+        return self.remote("refs/tags/v1.1.0")
+
+    def accept(self, line):
+        (self.work / ".github").mkdir(exist_ok=True)
+        (self.work / ".github/release-accepted-tags").write_text(line + "\n")
+
+    def check_existing(self, before, code):
+        self.run_script("create-tag.sh", code=code, VERSION="v1.1.0")
+        self.assertEqual(self.remote("refs/tags/v1.1.0"), before)
+
+    def test_keeps_an_existing_tag_that_matches_and_verifies(self):
+        merge = self.released()
+        self.check_existing(self.tag("-s", "v1.1.0", "-m", "x", merge), 0)
+        self.assertIn("already exists", self.log)
+
+    def test_refuses_an_existing_signed_tag_on_another_commit(self):
+        self.released()
+        self.check_existing(self.tag("-s", "v1.1.0", "-m", "x", "v1.0.0"), 1)
+        self.assertIn("::error::", self.log)
+
+    def test_refuses_an_existing_tag_without_a_signature(self):
+        merge = self.released()
+        for args in (("v1.1.0", merge), ("-a", "v1.1.0", "-m", "x", merge)):
+            with self.subTest(args=args):
+                self.check_existing(self.tag(*args), 1)
+                self.assertIn("::error::", self.log)
+                self.git("push", "-q", "origin", ":refs/tags/v1.1.0")
+
+    def test_refuses_an_existing_tag_signed_by_another_key(self):
+        merge = self.released()
+        other = str(self.tmp / "other")
+        subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-f", other], check=True)
+        self.git("-c", f"user.signingkey={other}", "tag", "-s", "v1.1.0", "-m", "x", merge)
+        self.git("push", "-q", "origin", "v1.1.0")
+        self.check_existing(self.remote("refs/tags/v1.1.0"), 1)
+
+    def test_keeps_an_unsigned_tag_accepted_by_name_and_full_sha(self):
+        self.released()
+        old = self.git("rev-parse", "v1.0.0")
+        before = self.tag("v1.1.0", "v1.0.0")
+        self.accept(f"v1.1.0 {old}")
+        self.check_existing(before, 0)
+
+    def test_an_accepted_tag_needs_no_changelog_section(self):
+        self.accept("v1.0.0 " + self.git("rev-parse", "v1.0.0"))
         self.run_script("create-tag.sh", VERSION="v1.0.0")
-        self.assertEqual(self.remote("refs/tags/v1.0.0"), before)
+
+    def test_refuses_a_tag_that_differs_from_the_accepted_one(self):
+        merge = self.released()
+        old = self.git("rev-parse", "v1.0.0")
+        before = self.tag("v1.1.0", "v1.0.0")
+        for line in (f"v1.1.0 {merge}", f"v1.1.0 {old[:12]}", f"v1.0.0 {old}", f"v1x1.0 {old}", "v1.1.0", ""):
+            with self.subTest(line=line):
+                self.accept(line)
+                self.check_existing(before, 1)
+
+    def test_fails_when_the_remote_cannot_be_read(self):
+        self.released()
+        self.git("remote", "set-url", "origin", str(self.tmp / "missing"))
+        self.run_script("create-tag.sh", code=128, VERSION="v1.1.0")
+        self.assertEqual(self.git("tag", "-l", "v1.1.0"), "")
 
     def test_a_rerun_finishes_after_the_push_was_refused(self):
         self.commit("chore: update changelog for v1.1.0", CHANGELOG_md=LOG)
