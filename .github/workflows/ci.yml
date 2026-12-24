@@ -36,6 +36,17 @@ jobs:
           PY
       - name: Function coverage
         run: python .github/scripts/function_coverage.py coverage.json --fail-under 90
+      - name: Install git-cliff
+        env:
+          URL: https://github.com/orhun/git-cliff/releases/download/v2.13.1/git-cliff-2.13.1-x86_64-unknown-linux-gnu.tar.gz
+          SHA256: 9a1263f24e59a2f508c7b3d3283c9dea94a8bf697f96dbc18cc783cac6284546
+        run: |
+          curl -fsSL "$URL" -o "$RUNNER_TEMP/git-cliff.tar.gz"
+          echo "$SHA256  $RUNNER_TEMP/git-cliff.tar.gz" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/git-cliff.tar.gz" -C "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/git-cliff-2.13.1" >> "$GITHUB_PATH"
+      - name: Release automation tests
+        run: python -m unittest discover -s .github/scripts/release -v
       - name: Plugin manifest is valid JSON
         run: python -m json.tool .claude-plugin/marketplace.json > /dev/null
       - name: Check out the guide at the pinned release tag

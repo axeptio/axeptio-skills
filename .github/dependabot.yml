@@ -21,9 +21,6 @@ updates:
         update-types:
           - minor
           - patch
-    # Internal axeptio/tech-scripts references stay on their branch/tag (ENG-14483).
-    ignore:
-      - dependency-name: "axeptio/tech-scripts*"
     commit-message:
       prefix: ci
       include: scope
