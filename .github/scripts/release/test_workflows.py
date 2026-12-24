@@ -39,6 +39,31 @@ class Workflows(unittest.TestCase):
         for name, text in BOT.items():
             self.assertEqual(text.count("actions/checkout@"), text.count("persist-credentials: false"), name)
 
+    def test_bot_jobs_run_only_reviewed_code(self):
+        sha, tools = "${{ github.sha }}", ".github/scripts/release/"
+        expected = {
+            "create-release-pr.yml": ([("develop", None), (sha, ".automation")], ".automation/" + tools),
+            "auto-release.yml": ([(sha, None)], tools),
+        }
+        for name, (checkouts, prefix) in expected.items():
+            with self.subTest(name=name):
+                job = re.split(r"\n    needs: gate\n", WORKFLOWS[name])[1]
+                found = []
+                for step in job.split("\n      - ")[1:]:
+                    if "actions/checkout@" in step:
+                        ref, path = (re.search(rf"\n          {key}: (.*)", step) for key in ("ref", "path"))
+                        found.append((ref and ref[1], path and path[1]))
+                self.assertEqual(found, checkouts)
+                runs = re.findall(r"run: (.*)", job)
+                self.assertTrue(runs)
+                for run in runs:
+                    self.assertRegex(run, "^" + re.escape(prefix) + r"[a-z-]+\.sh$")
+
+    def test_bot_jobs_use_no_action_that_downloads_unverified_tools(self):
+        for name, text in BOT.items():
+            self.assertEqual(set(re.findall(r"uses: (\S+)@", text)),
+                             {"actions/checkout", "crazy-max/ghaction-import-gpg"}, name)
+
     def test_auto_release_reads_the_commit_that_triggered_it(self):
         self.assertEqual(re.findall(r"\n          ref: (.*)", WORKFLOWS["auto-release.yml"]), ["${{ github.sha }}"])
 

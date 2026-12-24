@@ -61,17 +61,13 @@ jobs:
         env:
           GIT_AUTH_TOKEN: ${{ secrets.BOT_GITHUB_TOKEN }}
         run: .automation/.github/scripts/release/create-branch.sh
+      - name: Install git-cliff
+        if: steps.source.outputs.has_changes == 'true'
+        run: .automation/.github/scripts/release/install-git-cliff.sh
       - name: Compute the next version
         id: cliff
         if: steps.source.outputs.has_changes == 'true'
-        uses: orhun/git-cliff-action@c93ef52f3d0ddcdcc9bd5447d98d458a11cd4f72 # v4.7.1
-        with:
-          version: v2.13.1
-          config: .automation/cliff.toml
-          args: --bump --unreleased
-        env:
-          OUTPUT: ${{ runner.temp }}/probe.md
-          GITHUB_TOKEN: ${{ github.token }}
+        run: .automation/.github/scripts/release/next-version.sh
       - name: Decide whether there is something to release
         id: version
         if: steps.source.outputs.has_changes == 'true'
@@ -81,26 +77,12 @@ jobs:
       - name: Start from the released changelog
         if: steps.version.outputs.skip == 'false'
         run: .automation/.github/scripts/release/reset-changelog.sh
-      - name: Add the new changelog section
+      - name: Write the new changelog section and the PR notes
         if: steps.version.outputs.skip == 'false'
-        uses: orhun/git-cliff-action@c93ef52f3d0ddcdcc9bd5447d98d458a11cd4f72 # v4.7.1
-        with:
-          version: v2.13.1
-          config: .automation/cliff.toml
-          args: --unreleased --tag ${{ steps.version.outputs.version }} --prepend CHANGELOG.md
         env:
-          OUTPUT: ${{ runner.temp }}/section.md
-          GITHUB_TOKEN: ${{ github.token }}
-      - name: Write the PR notes
-        if: steps.version.outputs.skip == 'false'
-        uses: orhun/git-cliff-action@c93ef52f3d0ddcdcc9bd5447d98d458a11cd4f72 # v4.7.1
-        with:
-          version: v2.13.1
-          config: .automation/cliff.toml
-          args: --unreleased --tag ${{ steps.version.outputs.version }} --strip header
-        env:
-          OUTPUT: ${{ runner.temp }}/notes.md
-          GITHUB_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NOTES_FILE: ${{ runner.temp }}/notes.md
+        run: .automation/.github/scripts/release/write-changelog.sh
       - name: Bump the plugin version
         if: steps.version.outputs.skip == 'false'
         env:
