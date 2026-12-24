@@ -63,8 +63,53 @@ class Workflows(unittest.TestCase):
 
     def test_bot_workflows_run_only_on_the_production_branch(self):
         for name, text in BOT.items():
-            self.assertRegex(text, r"\n  gate:\n(?:    .*\n)*?    if: github\.ref == 'refs/heads/(main|master)'\n", name)
-            self.assertEqual(len(re.findall(r"\n    needs: gate\n", text)), 1, name)
+            with self.subTest(name=name):
+                found = jobs(text)
+                self.assertEqual(list(found), ["gate", "build", "publish"])
+                self.assertEqual({job for workflow, job in PRIVILEGED if workflow == name}, {"publish"})
+                enabled = "needs.gate.outputs.enabled == 'true'"
+                skip = " && needs.build.outputs.skip == 'false'" if name == "create-release-pr.yml" else ""
+                conditions = {
+                    "gate": (None, "github.ref == 'refs/heads/main'"),
+                    "build": ("gate", enabled),
+                    "publish": ("[gate, build]", f"github.ref == 'refs/heads/main' && {enabled}{skip}"),
+                }
+                for job, (needs, condition) in conditions.items():
+                    self.assertEqual(re.findall(r"^    needs: (.*)", found[job], re.M), [needs] if needs else [])
+                    self.assertEqual(re.findall(r"^    if: (.*)", found[job], re.M), [condition])
+
+    def test_the_job_token_can_only_read(self):
+        for name, text in BOT.items():
+            self.assertEqual(re.findall(r"permissions:\n((?:  .*\n)+)", text), ["  contents: read\n"], name)
+
+    def test_jobs_without_secrets_never_touch_the_environment_or_a_token(self):
+        for name, text in BOT.items():
+            for job in ("gate", "build"):
+                self.assertNotRegex(jobs(text)[job], r"environment:|_TOKEN|token|vars\.", f"{name} {job}")
+
+    def test_downloaded_tools_run_only_without_secrets(self):
+        self.assertIn("install-git-cliff.sh", jobs(BOT["create-release-pr.yml"])["build"])
+        for job, body in PRIVILEGED.items():
+            self.assertNotRegex(body, r"git-cliff|next-version|write-notes|curl|pip|npm", str(job))
+
+    def test_publish_checks_the_artifact_before_anything_else(self):
+        checks = {"create-release-pr.yml": ["load-artifact", "create-branch", "apply-changelog"],
+                  "auto-release.yml": ["load-artifact", "check-release"]}
+        for name, first in checks.items():
+            with self.subTest(name=name):
+                publish = jobs(BOT[name])["publish"]
+                scripts = re.findall(r"run: .*/([a-z-]+)\.sh", publish)
+                self.assertEqual(scripts[:len(first)], first)
+                self.assertLess(publish.index(first[-1]), publish.index("secrets."))
+                self.assertNotIn("needs.build.outputs", publish.split("    steps:")[1])
+                self.assertIn("path: ${{ runner.temp }}/release\n", publish)
+                self.assertIn("ARTIFACT_DIR: ${{ runner.temp }}/release\n", publish)
+
+    def test_the_signing_key_stays_in_memory_and_is_always_removed(self):
+        for name, text in BOT.items():
+            publish = jobs(text)["publish"]
+            self.assertIn("\n      GNUPGHOME: /dev/shm/release-gnupg\n", publish, name)
+            self.assertRegex(publish, r"\n        if: always\(\)\n        run: \S+/remove-key\.sh\n$", name)
 
     def test_secrets_are_set_on_steps_only(self):
         for name, text in BOT.items():
@@ -73,7 +118,7 @@ class Workflows(unittest.TestCase):
                     self.assertGreaterEqual(len(line) - len(line.lstrip()), 10, f"{name}: {line}")
 
     def test_checkouts_do_not_persist_credentials(self):
-        for name, text in BOT.items():
+        for name, text in WORKFLOWS.items():
             self.assertEqual(text.count("actions/checkout@"), text.count("persist-credentials: false"), name)
 
     def test_bot_jobs_run_only_reviewed_code(self):
@@ -83,26 +128,30 @@ class Workflows(unittest.TestCase):
             "auto-release.yml": ([(sha, None)], tools),
         }
         for name, (checkouts, prefix) in expected.items():
-            with self.subTest(name=name):
-                job = re.split(r"\n    needs: gate\n", WORKFLOWS[name])[1]
-                found = []
-                for step in job.split("\n      - ")[1:]:
-                    if "actions/checkout@" in step:
-                        ref, path = (re.search(rf"\n          {key}: (.*)", step) for key in ("ref", "path"))
-                        found.append((ref and ref[1], path and path[1]))
-                self.assertEqual(found, checkouts)
-                runs = re.findall(r"run: (.*)", job)
-                self.assertTrue(runs)
-                for run in runs:
-                    self.assertRegex(run, "^" + re.escape(prefix) + r"[a-z-]+\.sh$")
+            for job in ("build", "publish"):
+                with self.subTest(name=name, job=job):
+                    body, found = jobs(WORKFLOWS[name])[job], []
+                    for step in body.split("\n      - ")[1:]:
+                        if "actions/checkout@" in step:
+                            ref, path = (re.search(rf"\n          {key}: (.*)", step) for key in ("ref", "path"))
+                            found.append((ref and ref[1], path and path[1]))
+                    self.assertEqual(found, checkouts)
+                    runs = re.findall(r"run: (.*)", body)
+                    self.assertTrue(runs)
+                    for run in runs:
+                        self.assertRegex(run, "^" + re.escape(prefix) + r"[a-z-]+\.sh$")
+                        self.assertTrue((HERE / run.rsplit("/", 1)[1]).is_file(), run)
 
-    def test_bot_jobs_use_no_action_that_downloads_unverified_tools(self):
+    def test_bot_jobs_use_only_actions_from_github(self):
+        checkout = "actions/checkout"
+        allowed = {"gate": {checkout}, "build": {checkout, "actions/upload-artifact"},
+                   "publish": {checkout, "actions/download-artifact"}}
         for name, text in BOT.items():
-            self.assertEqual(set(re.findall(r"uses: (\S+)@", text)),
-                             {"actions/checkout", "crazy-max/ghaction-import-gpg"}, name)
+            for job, body in jobs(text).items():
+                self.assertEqual(set(re.findall(r"uses: (\S+)@", body)), allowed[job], f"{name} {job}")
 
     def test_auto_release_reads_the_commit_that_triggered_it(self):
-        self.assertEqual(re.findall(r"\n          ref: (.*)", WORKFLOWS["auto-release.yml"]), ["${{ github.sha }}"])
+        self.assertEqual(re.findall(r"\n          ref: (.*)", WORKFLOWS["auto-release.yml"]), ["${{ github.sha }}"] * 2)
 
     def test_scripts_receive_values_through_env(self):
         for name, text in BOT.items():

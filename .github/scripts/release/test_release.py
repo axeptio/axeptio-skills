@@ -212,19 +212,159 @@ class DetermineVersion(Repo):
                 self.assertEqual(self.run_script("determine-version.sh", code=1, RAW_VERSION=raw), {})
 
 
-class ResetChangelog(Repo):
-    def test_restores_the_target_version(self):
-        self.commit("docs: log", CHANGELOG_md="released\n")
+LOG = "# Changelog\n\n## [1.1.0] - 2026-01-02\n\n### Added\n\n- b\n\n## [1.0.0] - 2026-01-01\n\n- a\n"
+NOTES = "## [1.2.0] - 2026-01-03\n\n### Added\n\n- c\n"
+
+
+class Artifact(Repo):
+    def setUp(self):
+        super().setUp()
+        self.dir = self.tmp / "artifact"
+        self.notes = self.tmp / "notes.md"
+        self.notes.write_text(NOTES)
+
+    def save(self, version="v1.2.0"):
+        shutil.rmtree(self.dir, ignore_errors=True)
+        self.run_script("save-artifact.sh", VERSION=version, NOTES_FILE=str(self.notes),
+                        ARTIFACT_DIR=str(self.dir))
+
+    def load(self, code=0):
+        return self.run_script("load-artifact.sh", code=code, ARTIFACT_DIR=str(self.dir))
+
+    def refused(self):
+        self.assertEqual(self.load(code=1), {})
+        self.assertIn("::error::", self.log)
+
+    def test_round_trip(self):
+        self.save()
+        self.assertEqual(self.load(), {"version": "v1.2.0"})
+        self.assertEqual((self.dir / "notes.md").read_text(), NOTES)
+
+    def test_refuses_any_other_version_format(self):
+        for version in ("1.2.0", "v1.2", "v1.2.0-rc.1", "v1.2.0;id", "v1.2.0\nskip=x", "$(id)", "::error::x", ""):
+            with self.subTest(version=version):
+                self.save()
+                (self.dir / "version").write_text(version)
+                self.refused()
+                self.assertNotIn(version or "::set", self.log)
+
+    def test_refuses_another_source_commit(self):
+        for sha in (self.git("rev-parse", "HEAD")[:12], "0" * 40, "HEAD", ""):
+            with self.subTest(sha=sha):
+                self.save()
+                (self.dir / "source-sha").write_text(sha)
+                self.refused()
+
+    def test_refuses_when_the_source_moved_after_the_build(self):
+        self.save()
+        self.commit("fix: late")
+        self.refused()
+        self.assertIn("Run the workflow again", self.log)
+
+    def test_refuses_an_unexpected_set_of_files(self):
+        for name in ("extra", ".hidden", "sub/file", "a b"):
+            with self.subTest(name=name):
+                self.save()
+                (self.dir / name).parent.mkdir(exist_ok=True)
+                (self.dir / name).write_text("x")
+                self.refused()
+        for name in ("version", "source-sha", "notes.md"):
+            with self.subTest(missing=name):
+                self.save()
+                (self.dir / name).unlink()
+                self.refused()
+        shutil.rmtree(self.dir)
+        self.refused()
+
+    def test_refuses_a_link_or_a_directory(self):
+        outside = self.tmp / "outside"
+        outside.write_text(NOTES)
+        for make in (lambda p: p.symlink_to(outside), lambda p: p.mkdir()):
+            self.save()
+            (self.dir / "notes.md").unlink()
+            make(self.dir / "notes.md")
+            self.refused()
+
+    def test_refuses_notes_that_are_empty_oversized_or_binary(self):
+        for data in (b"", b"a" * 60001, b"a\0b", b"a\x1b[2Jb"):
+            with self.subTest(data=data[:8]):
+                self.save()
+                (self.dir / "notes.md").write_bytes(data)
+                self.refused()
+
+
+class ApplyChangelog(Repo):
+    def setUp(self):
+        super().setUp()
+        self.notes = self.tmp / "notes.md"
+        self.notes.write_text(NOTES)
+
+    def release(self, text=LOG):
+        self.commit("chore: update changelog for v1.1.0", CHANGELOG_md=text)
         self.merge_to_main()
         self.git("checkout", "-q", "develop")
-        self.commit("docs: edit", CHANGELOG_md="stale\nreleased\n")
-        self.run_script("reset-changelog.sh")
-        self.assertEqual((self.work / "CHANGELOG.md").read_text(), "released\n")
 
-    def test_starts_empty_when_the_target_has_none(self):
-        (self.work / "CHANGELOG.md").write_text("stale\n")
-        self.run_script("reset-changelog.sh")
-        self.assertEqual((self.work / "CHANGELOG.md").read_text(), "")
+    def apply(self, code=0, version="v1.2.0"):
+        self.run_script("apply-changelog.sh", code=code, VERSION=version, NOTES_FILE=str(self.notes))
+        return (self.work / "CHANGELOG.md").read_text()
+
+    def test_adds_the_section_above_the_released_changelog(self):
+        self.release()
+        self.commit("docs: edit", CHANGELOG_md="stale\n")
+        header, rest = LOG.split("## [1.1.0]")
+        self.assertEqual(self.apply(), header + NOTES + "\n## [1.1.0]" + rest)
+
+    def test_starts_a_changelog_when_the_target_has_none(self):
+        text = self.apply()
+        self.assertTrue(text.startswith("# Changelog\n"))
+        self.assertTrue(text.endswith("\n\n" + NOTES))
+
+    def test_replaces_a_link_instead_of_following_it(self):
+        self.release()
+        outside = self.tmp / "outside"
+        outside.write_text("keep\n")
+        (self.work / "CHANGELOG.md").unlink()
+        (self.work / "CHANGELOG.md").symlink_to(outside)
+        self.apply()
+        self.assertEqual(outside.read_text(), "keep\n")
+
+    def test_refuses_notes_that_are_not_one_section_for_the_version(self):
+        self.release()
+        for text in (NOTES.replace("1.2.0", "1.3.0"), "- c\n", "x\n" + NOTES, NOTES + LOG,
+                     NOTES.replace("2026-01-03", "today"), NOTES + "\n## [Unreleased]\n"):
+            with self.subTest(text=text):
+                self.notes.write_text(text)
+                self.assertEqual(self.apply(code=1), LOG)
+                self.assertIn("::error::", self.log)
+
+    def test_refuses_a_version_that_is_not_newer(self):
+        self.release(LOG.replace("1.1.0", "1.10.0"))
+        for version in ("1.10.0", "1.9.0", "1.0.0"):
+            with self.subTest(version=version):
+                self.notes.write_text(NOTES.replace("1.2.0", version))
+                self.apply(code=1, version="v" + version)
+
+    def test_refuses_a_version_that_is_already_tagged(self):
+        self.git("tag", "v1.2.0")
+        self.run_script("apply-changelog.sh", code=1, VERSION="v1.2.0", NOTES_FILE=str(self.notes))
+
+
+class CheckRelease(Repo):
+    def check(self, code, version="v1.1.0", notes="\n### Added\n\n- b\n\n"):
+        (self.work / "CHANGELOG.md").write_text(LOG)
+        path = self.tmp / "notes.md"
+        path.write_text(notes)
+        self.run_script("check-release.sh", code=code, VERSION=version, NOTES_FILE=str(path),
+                        RUNNER_TEMP=str(self.tmp))
+
+    def test_accepts_what_the_changelog_says(self):
+        self.check(0)
+
+    def test_refuses_another_version_or_other_notes(self):
+        self.check(1, version="v1.0.0")
+        self.assertIn("::error::", self.log)
+        self.check(1, notes="\n### Added\n\n- tampered\n\n")
+        self.assertIn("::error::", self.log)
 
 
 class PublishPr(Repo):
@@ -283,9 +423,6 @@ class PublishPr(Repo):
         self.assertEqual(len(warnings), 1)
         self.assertIn("#4 (release/2020-01-06)", warnings[0])
         self.assertEqual(len(self.calls("pr", "create")), 1)
-
-
-LOG = "# Changelog\n\n## [1.1.0] - 2026-01-02\n\n### Added\n\n- b\n\n## [1.0.0] - 2026-01-01\n\n- a\n"
 
 
 class ResolveVersion(Repo):
@@ -526,9 +663,15 @@ class Cliff(Repo):
         self.run_script("check-source.sh")
         branch = self.run_script("create-branch.sh")["branch_name"]
         version = self.run_script("determine-version.sh", RAW_VERSION=self.bumped())["version"]
-        self.run_script("reset-changelog.sh")
         notes = self.tmp / "notes.md"
-        self.run_script("write-changelog.sh", VERSION=version, NOTES_FILE=str(notes))
+        self.run_script("write-notes.sh", VERSION=version, NOTES_FILE=str(notes))
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        artifact = {"ARTIFACT_DIR": str(self.tmp / "artifact")}
+        shutil.rmtree(self.tmp / "artifact", ignore_errors=True)
+        self.run_script("save-artifact.sh", VERSION=version, NOTES_FILE=str(notes), **artifact)
+        self.assertEqual(self.run_script("load-artifact.sh", **artifact), {"version": version})
+        notes = self.tmp / "artifact/notes.md"
+        self.run_script("apply-changelog.sh", VERSION=version, NOTES_FILE=str(notes))
         self.assertIn(notes.read_text().strip(), (self.work / "CHANGELOG.md").read_text())
         self.assertNotIn("# Changelog", notes.read_text())
         self.run_script("publish-pr.sh", VERSION=version, BRANCH_NAME=branch, NOTES_FILE=str(notes))
