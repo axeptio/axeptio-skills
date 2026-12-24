@@ -105,6 +105,34 @@ class Workflows(unittest.TestCase):
                 self.assertIn("path: ${{ runner.temp }}/release\n", publish)
                 self.assertIn("ARTIFACT_DIR: ${{ runner.temp }}/release\n", publish)
 
+    def test_publish_uses_only_known_settings(self):
+        names = {"SOURCE_BRANCH", "TARGET_BRANCH", "GNUPGHOME", "ARTIFACT_DIR", "VERSION", "NOTES_FILE", "BRANCH_NAME",
+                 "GPG_PRIVATE_KEY", "BOT_EMAIL", "GH_TOKEN", "GIT_AUTH_TOKEN"}
+        for (name, job), body in PRIVILEGED.items():
+            with self.subTest(name=name, job=job):
+                self.assertEqual(re.findall(r"^([^\s#][^:]*):", WORKFLOWS[name], re.M),
+                                 ["name", "on", "concurrency", "permissions", "jobs"])
+                head, steps = body.split("\n    steps:\n")
+                self.assertEqual(re.findall(r"^    (\S[^:]*):", "    " + head.lstrip(), re.M),
+                                 ["needs", "if", "runs-on", "environment", "env"])
+                self.assertLessEqual(set(re.findall(r"^(?:      - |        )(\S[^:]*):", steps, re.M)),
+                                     {"name", "id", "if", "uses", "with", "env", "run"})
+                blocks = re.findall(r"^( *)env:(.*)\n((?:\1  .*\n)*)", body, re.M)
+                self.assertTrue(blocks)
+                for _, inline, block in blocks:
+                    self.assertEqual(inline, "")
+                    self.assertLessEqual(set(re.findall(r"^\s*([^:]+):", block, re.M)), names)
+
+    def test_publish_never_skips_a_check(self):
+        for job, body in PRIVILEGED.items():
+            conditional = [step for step in body.split("\n      - ")[1:] if re.search(r"^ +if:", step, re.M)]
+            self.assertEqual([re.findall(r"if: (.*)|/([a-z-]+)\.sh", step) for step in conditional],
+                             [[("always()", ""), ("", "remove-key")]], job)
+
+    def test_scripts_never_change_the_environment_of_later_steps(self):
+        for path in HERE.glob("*.sh"):
+            self.assertNotIn("GITHUB_ENV", path.read_text(), path.name)
+
     def test_the_signing_key_stays_in_memory_and_is_always_removed(self):
         for name, text in BOT.items():
             publish = jobs(text)["publish"]
