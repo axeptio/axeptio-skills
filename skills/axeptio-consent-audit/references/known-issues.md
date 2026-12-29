@@ -2,7 +2,7 @@
 
 Defects on Axeptio's side, as of **2026-12-29**. They are **never user findings**. List the ones that apply under **Known issues** in the report, with their status. List an item when the app calls the endpoint or uses the feature it names (headless), or when the app's SDK version is in the affected range (SDK).
 
-An item counts as fixed when `GET /mobile/changelog` has a `fix` entry for the same endpoint dated after 2026-12-29, or when the SDK release notes name the fix. Then move it to **Info** as "fixed upstream in <version>" and check whether the app still carries a workaround for it.
+An item counts as fixed when `GET /mobile/changelog` has a `fix` entry for the same endpoint dated after 2026-12-29, or when the SDK release notes name the fix. A defect of the Swagger itself also counts as fixed when the production Swagger (`https://headless-api.axeptio.tech/mobile/swagger.json`) no longer shows the defect; its `info.version` is the fix version when the changelog has no entry. Then move it to **Info** as "fixed upstream in <version>" and check whether the app still carries a workaround for it.
 
 Status: a version = fixed in that release: a mobile API version (for example `0.28.0`) in **Headless API**, an SDK version (for example `1.5.0`) in the SDK sections · `next` = fix in the next release (number not assigned yet) · `unscheduled` = known, no fix planned yet.
 

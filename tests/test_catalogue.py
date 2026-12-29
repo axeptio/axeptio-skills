@@ -205,6 +205,10 @@ class KnownIssuesTest(unittest.TestCase):
                 self.assertEqual(rows[cid][3], "0.29.0")
         self.assertIn("production Swagger 0.29.0", rows["KI-02"][4])
 
+    def test_resolution_rule_accepts_the_production_swagger(self):
+        rule = next(l for l in self.TEXT.splitlines() if l.startswith("An item counts as fixed"))
+        self.assertRegex(rule, r"production Swagger .*no longer shows the defect")
+
     def test_ki_a08_says_it_was_not_reproduced(self):
         self.assertRegex(self.section("Android SDK"), r"KI-A08 in .*reading the navigation code.*not reproduced on a device")
 
