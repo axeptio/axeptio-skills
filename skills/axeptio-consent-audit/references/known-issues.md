@@ -23,7 +23,7 @@ Status: a version = fixed in that release: a mobile API version (for example `0.
 
 ## iOS SDK (`native-ios-sdk`)
 
-`1.5.0` = fixed in SDK 1.5.0.
+A version = fixed in that SDK release.
 
 | ID     | Flow   | Affects | Behaviour                                                                                                                                 | Status      |
 | ------ | ------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
@@ -37,10 +37,13 @@ Status: a version = fixed in that release: a mobile API version (for example `0.
 | KI-I08 | TCF    | 1.4.1   | The TC string has no disclosed-vendors segment; consent and legitimate-interest bits are correct                                          | unscheduled |
 | KI-I09 | TCF    | 1.4.1   | German wording "In dieser App" differs from the web CMP                                                                                   | unscheduled |
 | KI-I10 | Both   | 1.4.1   | Apps using both Brands and TCF share one consent timestamp, so TCF renewal and expiry dates can be wrong                                  | unscheduled |
+| KI-I11 | Both   | ≤ 1.5.0 | A policy link with no scheme (`www.example.com`) or a malformed one is passed to the system to open; since 1.6.0 the tap does nothing     | 1.6.0       |
+| KI-I12 | Both   | ≤ 1.5.0 | Debug builds stop on an assertion when the user cancels the HealthKit sheet; Release builds are not affected                              | 1.6.0       |
+| KI-I13 | Brands | 1.5.0   | On a GPP banner, the partners screen shows consent buttons; the web widget shows only Back                                                | 1.6.0       |
 
 ## Android SDK (`native-android-sdk`)
 
-`1.5.0` = fixed in SDK 1.5.0.
+A version = fixed in that SDK release.
 
 | ID     | Flow   | Affects     | Behaviour                                                                                                                               | Status      |
 | ------ | ------ | ----------- | --------------------------------------------------------------------------------------------------------------------------------------- | ----------- |
@@ -53,6 +56,16 @@ Status: a version = fixed in that release: a mobile API version (for example `0.
 | KI-A07 | Brands | 1.4.0–1.4.1 | Google Consent Mode "?" help icon keeps light colours in dark mode                                                                      | unscheduled |
 | KI-A08 | Brands | ≤ 1.4.1     | Pressing Back twice quickly right after "Let me choose" can leave the choices screen open; nothing is saved                             | unscheduled |
 | KI-A09 | Brands | ≤ 1.4.1     | Unsaved toggles reset if the resolved configuration changes while the choices screen is open                                            | unscheduled |
+| KI-A10 | Brands | ≤ 1.5.0     | A category image that is not square is cropped to a square on the choices screen                                                        | 1.6.0       |
+| KI-A11 | Both   | ≤ 1.5.0     | A link with no scheme (`www.example.com`), a malformed or an empty one opens a Custom Tab; since 1.6.0 the tap does nothing             | 1.6.0       |
+| KI-A12 | Brands | 1.5.0       | On a GPP banner, the partners screen shows consent buttons; the web widget shows only Back                                              | 1.6.0       |
+
+Behaviour changes (not defects) in SDK 1.6.0:
+
+- Both: a Brands category shows "Toggle all" only when its step turns the option on in the back office (`showToggleAllSwitch`). It is hidden when the option is off or missing. The vendor switches and the Google Consent Mode step's "Toggle all" do not change.
+- Both: a Brands category image draws at its back-office size: small, medium or large is a square of 38, 46 or 57 (dp on Android, pt on iOS). A missing or unknown size keeps 57.
+- iOS: `.all` skips the permissions step once every requested permission is answered, as Android does since 1.5.0. A denied permission counts as answered; Skip or Continue without the system prompt does not. `.permissionsOnly` always shows the step.
+- Android: the `VendorCategory` constructor and `copy` of `io.axeptio:foundation-data-configuration` have two new parameters (`showToggleAllSwitch`, `illustrationSize`). Code that calls them must be recompiled.
 
 Behaviour changes (not defects) in SDK 1.5.0:
 
