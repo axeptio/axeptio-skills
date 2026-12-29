@@ -10,7 +10,8 @@ import audit
 RETIRED = {"HDR-11"}  # MSK-531: production runs mobile API 0.28.0, which infers the OS from userAgent.
 GUIDE_REF = "v0.2.0"  # MSK-545: headless-cmp-client release tag with PR #26 (Android token and staging sections) and PR #27 (MSK-546: retry after ConfigFetchFailed); SDK 1.5.0, API 0.28.0.
 SDK_TARGET = "1.6.0"  # test: MSK-662, latest stable native SDK, Android and iOS.
-SDK_TARGET_CLAIM = re.compile(r"mobile API \**\d+\.\d+\.\d+\**(?:,| and) (?:native )?SDK \**(\d+\.\d+\.\d+)")
+API_TARGET = "0.29.0"  # test: MSK-662, highest version of the production /mobile/changelog.
+TARGET_CLAIM = re.compile(r"targets? mobile API \**(\d+\.\d+\.\d+)\**(?:,| and) (?:native )?SDK \**(\d+\.\d+\.\d+)")
 TAG = re.compile(r"^v\d+\.\d+\.\d+$")
 DOCS_NAMING_THE_TAG = [ROOT / "README.md", ROOT / "skills" / "axeptio-consent-audit" / "SKILL.md",
                       ROOT / "skills" / "axeptio-consent-integrate" / "SKILL.md", REFERENCES / "versions.md"]
@@ -60,10 +61,13 @@ class CatalogueTest(unittest.TestCase):
             self.assertIn(f"guide tag `{GUIDE_REF}`", text, f.name)
             self.assertNotRegex(text, r"(?i)guide commit", f.name)
 
-    def test_docs_name_the_targeted_sdk(self):
+    def test_docs_name_the_targeted_api_and_sdk(self):
         for f in DOCS_NAMING_THE_TAG:
             with self.subTest(file=str(f.relative_to(ROOT))):
-                self.assertEqual(SDK_TARGET_CLAIM.findall(f.read_text()), [SDK_TARGET])
+                self.assertEqual(TARGET_CLAIM.findall(f.read_text()), [(API_TARGET, SDK_TARGET)])
+
+    def test_report_template_names_the_targeted_api(self):
+        self.assertIn(f"API target {API_TARGET} ", (REFERENCES / "report-template.md").read_text())
 
     def test_checks_link_the_guide_on_master(self):
         for c in self.checks:
@@ -170,6 +174,32 @@ class KnownIssuesTest(unittest.TestCase):
                 with self.subTest(id=cid):
                     self.assertEqual(rows[cid][2], affects)
                     self.assertIn(words, rows[cid][3])
+
+    def test_statuses_match_the_released_code(self):
+        # test: MSK-662, SDK rows read in the SDK sources at tags v1.4.1, v1.5.0 and v1.6.0.
+        expected = {
+            "iOS SDK": {"KI-I04": ("≤ 1.6.0", "unscheduled"), "KI-I05": ("1.4.1–1.6.0", "unscheduled"),
+                        "KI-I08": ("1.4.1", "1.5.0"), "KI-I09": ("1.4.1–1.6.0", "unscheduled"),
+                        "KI-I10": ("1.4.1", "1.5.0")},
+            "Android SDK": {"KI-A05": ("≤ 1.4.1", "1.5.0"), "KI-A08": ("≤ 1.6.0", "unscheduled"),
+                            "KI-A09": ("≤ 1.6.0", "unscheduled")},
+        }
+        for title, issues in expected.items():
+            rows = {r[0]: (r[2], r[4]) for r in self.sdk_rows(title)}
+            for cid, row in issues.items():
+                with self.subTest(id=cid):
+                    self.assertEqual(rows[cid], row)
+
+    def test_retired_known_issues_have_no_row(self):
+        ids = {r[0] for r in self.sdk_rows("Android SDK")}
+        for cid in ("KI-A06", "KI-A07"):
+            with self.subTest(id=cid):
+                self.assertNotIn(cid, ids)
+                self.assertRegex(self.TEXT, rf"{cid}.*retired")
+
+    def test_manage_cookies_label_is_fixed_in_0_29_0(self):
+        row = next(r for r in self.section("Headless API").splitlines() if r.startswith("| KI-08 "))
+        self.assertEqual([c.strip() for c in row.strip("|").split("|")][3], "0.29.0")
 
     def test_sdk_1_6_0_behaviour_changes_are_listed(self):
         self.assertIn("Behaviour changes (not defects) in SDK 1.6.0:", self.TEXT)

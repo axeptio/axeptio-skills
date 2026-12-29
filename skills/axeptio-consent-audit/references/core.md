@@ -29,7 +29,7 @@ Checks from the platform-neutral guide: getting started, API reference and UI. I
 | HDR-09 | headless | Both | `X-Axeptio-Token`, `X-SDK-Version`, `X-App-Version` on configuration / geolocation calls                                                                            | Sent when the project relies on server-emitted `cookies:loaded`. Report as INFO only                                               | INFO   | [events#server-emitted-events](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/events.md#server-emitted-events)                         |
 | HDR-10 | headless | Both | Strict decoding that fails on unknown JSON keys (`Codable` without tolerance, `kotlinx` `ignoreUnknownKeys = false`, strict schemas) or on a missing optional field | Unknown fields ignored; app default kept when a field is missing                                                                   | MEDIUM | [overview#response-fields](https://github.com/axeptio/headless-cmp-client/blob/master/docs/api-reference/overview.md#response-fields)                                 |
 
-HDR-11 is retired; do not reuse the ID. It checked `X-Device-OS` on event batches while production ran a mobile API older than 0.28.0. Production runs 0.28.0, which infers the OS from `userAgent`.
+HDR-11 is retired; do not reuse the ID. It checked `X-Device-OS` on event batches while production ran a mobile API older than 0.28.0. Production runs 0.28.0 or later, which infers the OS from `userAgent`.
 
 ## FLOW — consent flow (both flows)
 
