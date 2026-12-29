@@ -197,9 +197,16 @@ class KnownIssuesTest(unittest.TestCase):
                 self.assertNotIn(cid, ids)
                 self.assertRegex(self.TEXT, rf"{cid}.*retired")
 
-    def test_manage_cookies_label_is_fixed_in_0_29_0(self):
-        row = next(r for r in self.section("Headless API").splitlines() if r.startswith("| KI-08 "))
-        self.assertEqual([c.strip() for c in row.strip("|").split("|")][3], "0.29.0")
+    def test_headless_issues_fixed_in_0_29_0(self):
+        rows = {r[2:7]: [c.strip() for c in r.strip("|").split("|")]
+                for r in self.section("Headless API").splitlines() if r.startswith("| KI-")}
+        for cid in ("KI-02", "KI-08"):
+            with self.subTest(id=cid):
+                self.assertEqual(rows[cid][3], "0.29.0")
+        self.assertIn("production Swagger 0.29.0", rows["KI-02"][4])
+
+    def test_ki_a08_says_it_was_not_reproduced(self):
+        self.assertRegex(self.section("Android SDK"), r"KI-A08 in .*reading the navigation code.*not reproduced on a device")
 
     def test_sdk_1_6_0_behaviour_changes_are_listed(self):
         self.assertIn("Behaviour changes (not defects) in SDK 1.6.0:", self.TEXT)
