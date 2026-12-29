@@ -37,7 +37,7 @@
    "flow": "Both",
    "severity": "HIGH",
    "check": "Toolchain",
-   "expected": "iOS 17.0+, Xcode 16+, Swift 5.9+ · Android `minSdk 33`, `compileSdk 36`+, JDK 21, Kotlin 2.2+",
+   "expected": "iOS 17.0+, Xcode 16+, Swift 5.9+ · Android `minSdk 26`, `compileSdk 36`+, JDK 21, Kotlin 2.2+",
    "guide": "[native-ios#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-ios.md#requirements) · [native-android#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#requirements)"
   },
   {

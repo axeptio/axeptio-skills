@@ -71,6 +71,17 @@ class CatalogueTest(unittest.TestCase):
         for cid in RETIRED:
             self.assertRegex(text, rf"{cid}.*[Rr]etired", cid)
 
+    def test_skills_state_the_android_floor_as_api_26(self):
+        skills = ROOT / "skills"
+        old_floor = re.compile(r"(?i)minSdk\W*33|(?:Android 13|API (?:level )?33)\W*(?:\([^)]*\)\W*)?(?:or (?:later|higher)|\+|minimum)")
+        for f in sorted(p for p in skills.rglob("*") if p.suffix in {".md", ".json"}):
+            with self.subTest(file=str(f.relative_to(ROOT))):
+                self.assertNotRegex(f.read_text(), old_floor)
+        for f in (SCRIPTS / "checks.json", REFERENCES / "versions.md",
+                  skills / "axeptio-consent-integrate" / "references" / "platforms.md"):
+            with self.subTest(states_floor=f.name):
+                self.assertIn("`minSdk 26`", f.read_text())
+
     def test_and05_links_the_retry_policy_section(self):
         # MSK-546: AND-05 checks the policy of native-android#retry-after-configfetchfailed.
         and05 = next(c for c in self.checks if c["id"] == "AND-05")
