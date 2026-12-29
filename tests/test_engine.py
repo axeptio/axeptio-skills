@@ -260,6 +260,17 @@ class SnippetTest(unittest.TestCase):
         hit = [r for r in res["results"] if r["id"] == "AUTH-02"][0]
         self.assertEqual((hit["outcome"], hit["lines"]), ("finding", [2]))
 
+    def test_android_min_sdk_floor_is_26(self):
+        for declaration in ("minSdk = {}", "minSdkVersion {}"):
+            for level, expected in ((25, "finding:app/build.gradle.kts"), (26, "pass"), (32, "pass"), (33, "pass")):
+                with self.subTest(declaration=declaration, level=level):
+                    got = self.scan({
+                        "app/build.gradle.kts": self.GRADLE + "android {\n    compileSdk = 36\n    " + declaration.format(level) + "\n}\nkotlin { jvmToolchain(21) }\n",
+                        "gradle/libs.versions.toml": '[versions]\nkotlin = "2.2.0"\n',
+                        "app/src/App.kt": "import io.axeptio.sdk.AxeptioSDK\n",
+                    })
+                    self.assertEqual(got["VER-03"], expected)
+
     def test_partial_android_toolchain_is_manual(self):
         got = self.scan({
             "app/build.gradle.kts": self.GRADLE + "android { compileSdk = 36 }\n",

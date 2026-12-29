@@ -16,7 +16,7 @@ Each step names what to build and links to the guide section that holds the deta
 
 ## android-sdk — Android with the Axeptio Kotlin SDK
 
-1. Requirements: `minSdk 33`, `compileSdk 36`+, JDK 21, Kotlin 2.2+ — [native-android#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#requirements).
+1. Requirements: `minSdk 26`, `compileSdk 36`+, JDK 21, Kotlin 2.2+ — [native-android#requirements](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#requirements).
 2. Add the Maven repository and the dependency at the resolved version. Declare any runtime permissions — [native-android#install](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#install).
 3. Initialise in `Application.onCreate()` and register the class in the manifest. `targetService` is `Brands` or `Publisher` (TCF) — [native-android#initialise](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#initialise). `token` comes from `BuildConfig` fed by `local.properties`, one token per build type — [native-android#keep-the-token-in-localproperties](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#keep-the-token-in-localproperties). Use `AxeptioEnvironment.Staging` in debug builds only — [native-android#use-staging-in-debug-builds-only](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#use-staging-in-debug-builds-only).
 4. Collect `consentStatusFlow` and call `showConsentFlow` — [native-android#show-consent](https://github.com/axeptio/headless-cmp-client/blob/master/docs/guides/native-android.md#show-consent).

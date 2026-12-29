@@ -289,7 +289,7 @@ def _below(value: str, minimum: tuple) -> bool:
 
 
 ANDROID_TOOLCHAIN = [
-    ("minSdk", r"\bminSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 33),
+    ("minSdk", r"\bminSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 26),
     ("compileSdk", r"\bcompileSdk(?:Version)?\s*(?:=\s*)?(\d+)", lambda v: int(v) < 36),
     ("JDK", r"jvmToolchain\((\d+)\)", lambda v: int(v) < 21),
     ("JDK", r"JavaVersion\.VERSION_(\d+)", lambda v: int(v) < 21),
